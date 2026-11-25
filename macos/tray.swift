@@ -3640,6 +3640,7 @@ final class AppModel: ObservableObject {
     @Published var pathsOf: [String: PathMap] = [:]  // each machine's folders (`remote paths --json`)
     var openWelcome: (() -> Void)?              // the welcome window, again
     var openWelcomeFirst: ((String) -> Void)?   // … to install aht (this app's version)
+    @Published var hotkeyTaken = ""             // the corner's shortcut macOS did not take
     @Published var itermControl = "closed"      // itermControlState(ask: false)
     var offerSetup: (() -> Void)?               // Getting started, if it was never shown
     var onChange: (() -> Void)?                 // the menu bar icon follows the state
@@ -9830,8 +9831,12 @@ struct WorkspaceSheet: View {
 
 // ---- the shortcut that opens the search from anywhere ----------------------------
 
-var HOTKEY_ACTION: (() -> Void)?
-var HOTKEY_REF: EventHotKeyRef?
+// a slot each: 1 the search, 2 the session corner
+var HOTKEY_ACTIONS: [UInt32: () -> Void] = [:]
+var HOTKEY_REFS: [UInt32: EventHotKeyRef] = [:]
+var HOTKEY_HANDLER = false
+/// Settings records a shortcut: the ones registered do nothing meanwhile.
+var HOTKEYS_PAUSED = false
 
 let KEY_CODES: [String: Int] = [
     "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D, "e": kVK_ANSI_E,
@@ -9840,6 +9845,8 @@ let KEY_CODES: [String: Int] = [
     "p": kVK_ANSI_P, "q": kVK_ANSI_Q, "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T,
     "u": kVK_ANSI_U, "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X, "y": kVK_ANSI_Y,
     "z": kVK_ANSI_Z, "space": kVK_Space, "/": kVK_ANSI_Slash, ".": kVK_ANSI_Period,
+    "0": kVK_ANSI_0, "1": kVK_ANSI_1, "2": kVK_ANSI_2, "3": kVK_ANSI_3, "4": kVK_ANSI_4,
+    "5": kVK_ANSI_5, "6": kVK_ANSI_6, "7": kVK_ANSI_7, "8": kVK_ANSI_8, "9": kVK_ANSI_9,
 ]
 
 func hotkeyLabel(_ spec: String) -> String {
@@ -9852,29 +9859,122 @@ func hotkeyLabel(_ spec: String) -> String {
     return out + (p.last.map { $0 == "space" ? "Space" : $0.uppercased() } ?? "")
 }
 
-func registerHotKey(_ spec: String, _ action: @escaping () -> Void) {
-    if let r = HOTKEY_REF { UnregisterEventHotKey(r); HOTKEY_REF = nil }
+/// A shortcut from anywhere in `slot` (1 the search, 2 the session corner),
+/// in place of the one it had; "" takes it away.  -> false when macOS did not
+/// take it (another app has it, most often).
+@discardableResult
+func registerHotKey(_ spec: String, slot: UInt32 = 1, _ action: @escaping () -> Void) -> Bool {
+    if let r = HOTKEY_REFS[slot] { UnregisterEventHotKey(r); HOTKEY_REFS[slot] = nil }
+    HOTKEY_ACTIONS[slot] = nil
     let p = spec.lowercased().split(separator: "+").map(String.init)
-    guard let key = p.last, let code = KEY_CODES[key] else { return }
+    guard let key = p.last, let code = KEY_CODES[key] else { return spec.isEmpty }
     var mods = 0
     if p.contains("ctrl") || p.contains("control") { mods |= controlKey }
     if p.contains("opt") || p.contains("alt") || p.contains("option") { mods |= optionKey }
     if p.contains("shift") { mods |= shiftKey }
     if p.contains("cmd") || p.contains("command") { mods |= cmdKey }
-    guard mods != 0 else { return }                  // a bare key would steal typing
-    HOTKEY_ACTION = action
-    if HOTKEY_ACTION != nil && HOTKEY_REF == nil {
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+    guard mods & ~shiftKey != 0 else { return false }     // a bare key would steal typing
+    if !HOTKEY_HANDLER {
+        HOTKEY_HANDLER = true
+        var kind = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
                                  eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            DispatchQueue.main.async { HOTKEY_ACTION?() }
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var id = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                              EventParamType(typeEventHotKeyID), nil,
+                              MemoryLayout<EventHotKeyID>.size, nil, &id)
+            DispatchQueue.main.async {
+                if !HOTKEYS_PAUSED { HOTKEY_ACTIONS[id.id]?() }
+            }
             return noErr
-        }, 1, &spec, nil, nil)
+        }, 1, &kind, nil, nil)
     }
-    let id = EventHotKeyID(signature: OSType(0x41485431), id: 1)     // "AHT1"
-    let st = RegisterEventHotKey(UInt32(code), UInt32(mods), id, GetApplicationEventTarget(), 0, &HOTKEY_REF)
-    if st != noErr {            // another app has it, most often
-        AppLog.shared.note("the search shortcut \(spec) was not registered (error \(st))", level: "warn")
+    var ref: EventHotKeyRef?
+    let id = EventHotKeyID(signature: OSType(0x41485431), id: slot)     // "AHT1"
+    let st = RegisterEventHotKey(UInt32(code), UInt32(mods), id, GetApplicationEventTarget(), 0, &ref)
+    guard st == noErr, let r = ref else {
+        AppLog.shared.note("the shortcut \(spec) was not registered (error \(st))", level: "warn")
+        return false
+    }
+    HOTKEY_REFS[slot] = r
+    HOTKEY_ACTIONS[slot] = action
+    return true
+}
+
+/// A shortcut as a menu line shows it (its key and modifiers), nil for none.
+func menuKey(_ spec: String) -> (String, NSEvent.ModifierFlags)? {
+    let p = spec.lowercased().split(separator: "+").map(String.init)
+    guard let key = p.last, KEY_CODES[key] != nil, p.count > 1 else { return nil }
+    var f: NSEvent.ModifierFlags = []
+    if p.contains("ctrl") { f.insert(.control) }
+    if p.contains("opt") { f.insert(.option) }
+    if p.contains("shift") { f.insert(.shift) }
+    if p.contains("cmd") { f.insert(.command) }
+    return (key == "space" ? " " : key, f)
+}
+
+/// Records a shortcut: a click, then the keys (Esc: as it was).  The key's
+/// place on the keyboard is kept, as macOS registers it.
+struct ShortcutField: View {
+    @EnvironmentObject var m: AppModel
+    let key: String
+    @State private var recording = false
+    @State private var monitor: Any?
+    @State private var hint = ""
+
+    var spec: String { m.text(key, "") }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(recording ? "Press the keys…" : spec.isEmpty ? "Record Shortcut" : hotkeyLabel(spec)) {
+                recording ? stop() : start()
+            }
+            if !spec.isEmpty && !recording {
+                Button("Clear") { m.setChecked(key, "", "") }
+            }
+            if !hint.isEmpty {
+                Text(hint).font(.caption).foregroundColor(.secondary)
+            } else if !spec.isEmpty && m.hotkeyTaken == spec && !recording {
+                Text("Another app uses this shortcut: choose another one.")
+                    .font(.caption).foregroundColor(.orange)
+            }
+        }
+        .onDisappear { stop() }
+    }
+
+    func start() {
+        recording = true
+        hint = "Esc: as it was"
+        HOTKEYS_PAUSED = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+            if e.keyCode == UInt16(kVK_Escape) { stop(); return nil }
+            guard let name = KEY_CODES.first(where: { $0.value == Int(e.keyCode) })?.key else {
+                hint = "Use a letter, a digit, Space, / or ."
+                return nil
+            }
+            let f = e.modifierFlags
+            var p: [String] = []
+            if f.contains(.control) { p.append("ctrl") }
+            if f.contains(.option) { p.append("opt") }
+            if f.contains(.shift) { p.append("shift") }
+            if f.contains(.command) { p.append("cmd") }
+            guard p.contains(where: { $0 != "shift" }) else {
+                hint = "Hold ⌃, ⌥ or ⌘ with it"
+                return nil
+            }
+            stop()
+            let want = (p + [name]).joined(separator: "+")
+            m.setChecked(key, want, want)
+            return nil
+        }
+    }
+
+    func stop() {
+        if let mo = monitor { NSEvent.removeMonitor(mo) }
+        monitor = nil
+        recording = false
+        hint = ""
+        HOTKEYS_PAUSED = false
     }
 }
 
@@ -11119,6 +11219,7 @@ struct SettingsView: View {
     @State private var excludes = ""
     @State private var wsEvery = ""
     @State private var chimeVolume = 70.0
+    @State private var cornerTransparency = 0.0
     @State private var phone = ""
 
     func choice(_ title: String, _ key: String, _ options: [(String, String)]) -> some View {
@@ -11269,6 +11370,27 @@ struct SettingsView: View {
                              + "Sessions in the Corner.")
                             .font(.caption).foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 8) {
+                            Text("Show or hide them with").frame(width: 170, alignment: .leading)
+                            ShortcutField(key: "corner_hotkey")
+                            Spacer()
+                        }
+                        HStack(spacing: 8) {
+                            Text("Transparency").frame(width: 170, alignment: .leading)
+                            // the list follows while you drag; saved when you let go
+                            Slider(value: Binding(get: { cornerTransparency }, set: {
+                                cornerTransparency = ($0 / 5).rounded() * 5
+                                m.config["corner_transparency"] = Int(cornerTransparency)
+                                m.onChange?()
+                            }), in: 0...80, onEditingChanged: { on in
+                                guard !on else { return }
+                                m.set("corner_transparency", String(Int(cornerTransparency)))
+                            })
+                            .frame(width: 160)
+                            Text("\(Int(cornerTransparency)) %").monospacedDigit()
+                                .foregroundColor(.secondary).frame(width: 44, alignment: .leading)
+                            Spacer()
+                        }
                         HStack {
                             Text("Also send them to my phone:")
                             TextField("imessage:+43… or ntfy:my-topic", text: $phone)
@@ -11648,6 +11770,7 @@ struct SettingsView: View {
             maxFiles = String(m.config["checkpoint_max_files"] as? Int ?? 20000)
             wsEvery = String(m.config["workspace_save_minutes"] as? Int ?? 10)
             chimeVolume = Double(m.number("chime_volume", 70))
+            cornerTransparency = Double(m.number("corner_transparency", 0))
             excludes = ((m.config["checkpoint_excludes"] as? [String]) ?? []).joined(separator: ", ")
             phone = m.text("notify_phone", "")
         }
@@ -12604,6 +12727,11 @@ final class CornerPanel {
     var onWorkspaces: () -> Void = {}                // the window's Restore Workspace
 
     var shown: Bool { panel?.isVisible ?? false }
+    /// How much of what is behind the list shows through it, 0-80 %
+    /// (corner_transparency).
+    var transparency = 0 {
+        didSet { panel?.alphaValue = CGFloat(100 - max(0, min(80, transparency))) / 100 }
+    }
     /// The chimes need the sessions watched while the list is hidden, too.
     var listening = false { didSet { pace() } }
 
@@ -12649,6 +12777,7 @@ final class CornerPanel {
             p.hidesOnDeactivate = false
             p.isReleasedWhenClosed = false
             p.acceptsMouseMovedEvents = true
+            p.alphaValue = CGFloat(100 - max(0, min(80, transparency))) / 100
             pointerInBackground()
             p.contentView = CornerHostingView(rootView: CornerView(
                 c: model,
@@ -13492,6 +13621,7 @@ final class TrayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     }
 
     var hotkey = ""
+    var cornerHotkey = ""               // the corner's shortcut registered now
     var noticeOffset: UInt64 = 0
 
     /// Marks the app alive for the core, and shows the notices it queued.
@@ -13669,6 +13799,10 @@ final class TrayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
         add("Search Sessions…", #selector(searchFromMenu))
         add("Sessions in the Corner", #selector(toggleCorner))
         menu.items.last?.state = model.flag("session_corner", false) ? .on : .off
+        if let mk = menuKey(cornerHotkey), model.hotkeyTaken.isEmpty {
+            menu.items.last?.keyEquivalent = mk.0
+            menu.items.last?.keyEquivalentModifierMask = mk.1
+        }
         add("Chimes", #selector(toggleChimes))
         menu.items.last?.state = model.flag("chimes", false) ? .on : .off
         if model.waiting > 0 {
@@ -13728,6 +13862,13 @@ final class TrayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
             (($0 as NSString).deletingLastPathComponent as NSString)
                 .appendingPathComponent("sessions")
         } ?? HOME + "/.claude/sessions"
+        let keys = model.text("corner_hotkey", "")
+        if keys != cornerHotkey {
+            cornerHotkey = keys
+            let ok = registerHotKey(keys, slot: 2) { [weak self] in self?.toggleCorner() }
+            model.hotkeyTaken = ok ? "" : keys
+        }
+        corner.transparency = model.number("corner_transparency", 0)
         if model.flag("session_corner", false) {
             if !corner.shown { corner.show(sessionsDir: dir) }
         } else if corner.shown {
@@ -16409,6 +16550,23 @@ if let i = CommandLine.arguments.firstIndex(of: "--snapshot"),
     try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
     NSApplication.shared.setActivationPolicy(.accessory)
     NSApplication.shared.appearance = SNAP_LOOK
+    if args.contains("--corner-only") {
+        // Settings → Notices with the corner's shortcut and transparency set
+        // (made up; nothing asks the core)
+        let demo = AppModel()
+        demo.demo = true
+        (demo.loaded, demo.running) = (true, true)
+        demo.status = ["version": "corner", "tracked": 3, "hook_installed": true]
+        demo.config = ["session_corner": true, "corner_hotkey": "ctrl+opt+cmd+s",
+                       "corner_transparency": 30]
+        snapshot(SettingsView().environmentObject(demo), dir + "/settings-corner.png",
+                 NSSize(width: 900, height: 2300))
+        demo.config["corner_hotkey"] = "ctrl+opt+shift+k"
+        demo.hotkeyTaken = "ctrl+opt+shift+k"
+        snapshot(SettingsView().environmentObject(demo), dir + "/settings-corner-taken.png",
+                 NSSize(width: 900, height: 2300))
+        exit(0)
+    }
     if args.contains("--machines-only") {
         // Watch and "last heard" (Machines), a silent machine's last rows
         // (Sessions), Search on every machine: made-up rows in the shape of

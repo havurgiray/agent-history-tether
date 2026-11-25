@@ -258,6 +258,9 @@ CONFIG_DEFAULTS = {
                                      #   older layouts thin out (WORKSPACE_TIERS)
     "session_corner":   False,       # the app lists the open Claude sessions in
                                      #   the screen's top-right corner
+    "corner_hotkey":    "",          #   a shortcut that shows or hides it from
+                                     #   anywhere, e.g. ctrl+opt+cmd+s ("" = none)
+    "corner_transparency": 0,        #   0-80 (%): how much shows through it
     "chimes":           False,       # the app chimes when a session here is done
                                      #   or waits for you
     "chime_done":       "Bloom",     #   aht's own chime, a macOS sound's name or
@@ -289,6 +292,34 @@ def cfg_get(key, default=None):
         return CONFIG_DEFAULTS[key]
     return default
 
+CORNER_MOST_TRANSPARENT = 80        # more, and the list is hard to find again
+
+# a shortcut, as the settings keep it: modifiers in this order, then one key
+HOTKEY_MODS = (("ctrl", ("ctrl", "control")), ("opt", ("opt", "option", "alt")),
+               ("shift", ("shift",)), ("cmd", ("cmd", "command", "win", "super")))
+HOTKEY_KEYS = set("abcdefghijklmnopqrstuvwxyz0123456789") | {"space", "/", "."}
+
+def hotkey_spec(raw: str) -> str:
+    """"Ctrl + Alt + S" -> "ctrl+opt+s"; "" or "none" -> "" (no shortcut).
+    It needs Ctrl, Option/Alt or Cmd/Win: Shift alone, or no modifier,
+    would take a key from typing.  opt = Alt and cmd = the Windows key on a
+    PC."""
+    parts = [p.strip().lower() for p in str(raw).replace(" ", "").split("+")]
+    parts = [p for p in parts if p]
+    if not parts or parts == ["none"]:
+        return ""
+    key, mods = parts[-1], set(parts[:-1])
+    names = {a: name for name, alts in HOTKEY_MODS for a in alts}
+    bad = [m for m in mods if m not in names]
+    if key not in HOTKEY_KEYS or bad:
+        raise ValueError(f"a shortcut is modifiers and one key (a-z, 0-9, space, / or .), "
+                         f"e.g. ctrl+opt+cmd+s; got {raw!r}")
+    have = {names[m] for m in mods}
+    if not have - {"shift"}:
+        raise ValueError(f"a shortcut needs ctrl, opt (Alt) or cmd (Win), got {raw!r}: "
+                         "without one it would take a key from typing")
+    return "+".join([n for n, _ in HOTKEY_MODS if n in have] + [key])
+
 def _coerce(key: str, raw: str):
     d = CONFIG_DEFAULTS.get(key)
     if isinstance(d, bool):
@@ -302,6 +333,17 @@ def _coerce(key: str, raw: str):
         return float(raw)
     if key == "chime_volume":
         return max(0, min(100, int(raw)))
+    if key == "corner_transparency":
+        try:
+            return max(0, min(CORNER_MOST_TRANSPARENT, int(float(raw))))
+        except ValueError:
+            raise ValueError(f"corner_transparency expects a number from 0 to "
+                             f"{CORNER_MOST_TRANSPARENT} (%), got {raw!r}") from None
+    if key == "corner_hotkey":
+        spec = hotkey_spec(raw)
+        if spec and spec == hotkey_spec(str(cfg_get("hotkey") or "")):
+            raise ValueError(f"corner_hotkey: {spec} already opens the search (hotkey)")
+        return spec
     if isinstance(d, int) and not isinstance(d, bool):
         return int(raw)
     if key == "log_level":

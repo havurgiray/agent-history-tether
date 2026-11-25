@@ -211,6 +211,27 @@ nexp = njs("config", "--json").get("explicit", {})
 ck(not lists and nexp.get("chimes") is True and nexp.get("session_corner") is True,
    f"a list option given twice adds up (config --set a --set b) ({lists}, {nexp})")
 
+# the corner's shortcut: kept in one spelling; Shift alone, a key aht cannot
+# register or the search's own shortcut are refused; how much shows through
+# stays within 0-80 %
+hk = [iso_run(ne, "config", "--set", f"corner_hotkey={v}", "--no-reload")
+      for v in ("Cmd + Opt + Ctrl + K", "shift+k", "ctrl+f5", "ctrl+opt+cmd+a")]
+kept = njs("config", "--json").get("explicit", {}).get("corner_hotkey")
+iso_run(ne, "config", "--set", "corner_transparency=95", "--no-reload")
+tp_hi = njs("config", "--json").get("explicit", {}).get("corner_transparency")
+iso_run(ne, "config", "--set", "corner_transparency=-5", "--no-reload")
+tp_lo = njs("config", "--json").get("explicit", {}).get("corner_transparency")
+bad_tp = iso_run(ne, "config", "--set", "corner_transparency=lots", "--no-reload")
+iso_run(ne, "config", "--set", "corner_hotkey=", "--no-reload")
+gone = njs("config", "--json").get("explicit", {}).get("corner_hotkey")
+ck([r.returncode for r in hk] == [0, 2, 2, 2] and kept == "ctrl+opt+cmd+k"
+   and "already opens the search" in hk[3].stderr and "needs ctrl" in hk[1].stderr
+   and (tp_hi, tp_lo) == (80, 0) and bad_tp.returncode == 2
+   and "corner_transparency" in bad_tp.stderr and gone == "",
+   f"the corner's shortcut and transparency are checked as they are set "
+   f"({[(r.returncode, r.stderr.strip()) for r in hk]}, {kept}, {tp_hi}, {tp_lo}, "
+   f"{bad_tp.returncode} {bad_tp.stderr.strip()}, {gone!r})")
+
 # the folders to watch as they are spelled on disk (a Mac ignores case, so
 # ~/code also opens ~/Code), none of the system's own, and setup's JSON alone
 # on stdout when the watcher reloads

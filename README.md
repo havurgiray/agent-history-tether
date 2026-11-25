@@ -505,9 +505,9 @@ explains each.
 - **Permission level:** `agent_permissions`, `agent_permission_flags`
 - **Notices and reports:** `notify_waiting`, `notify_finished`,
   `notify_finished_minutes`, `notify_phone`, `notify_limit`,
-  `session_corner`, `chimes`, `chime_done`, `chime_waiting`,
-  `chime_limit`, `chime_done_after`, `chime_volume`, `report_areas`,
-  `hotkey`
+  `session_corner`, `corner_hotkey`, `corner_transparency`, `chimes`,
+  `chime_done`, `chime_waiting`, `chime_limit`, `chime_done_after`,
+  `chime_volume`, `report_areas`, `hotkey`
 - **Before and after a session:** `checkpoints`, `checkpoint_keep`,
   `checkpoint_max_files`, `checkpoint_excludes`, `spotlight`, `tab_names`,
   `workspace_save_minutes`

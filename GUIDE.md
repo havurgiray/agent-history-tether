@@ -1015,6 +1015,21 @@ right, above the taskbar. Turn it on or off in the aht menu (on Windows,
 the tray's menu) with *Sessions in the Corner*, in Settings → Notices, or
 with its ×.
 
+- **A shortcut** shows and hides it from any program: in Settings →
+  Notices, click the field beside *Show or hide them with* and press the
+  keys, for example ⌃⌥⌘S (on Windows, Ctrl+Alt+S). It needs Control,
+  Option or Command (on Windows, Ctrl, Alt or the Windows key) and one
+  letter, digit, Space, / or `.`; **Clear** takes it away. None is set
+  until you choose one. When another program has that shortcut already,
+  aht says so (on Windows in a notice) and you choose another. On a
+  keyboard with AltGr, Ctrl+Alt with a key may type a character
+  (Ctrl+Alt+Q is @ on a German keyboard): add Shift, or choose another
+  key. From a terminal: `aht config --set corner_hotkey=ctrl+opt+cmd+s`.
+- **Transparency**, in the same place, lets what is behind the list show
+  through it: from 0 % (none) to 80 %. It applies to the whole list, also
+  while the pointer is on it. From a terminal: `aht config --set
+  corner_transparency=30`.
+
 Claude Code's background sessions (`claude --bg`, listed by `claude
 agents`) are not in it: no tab shows them. When a tab's conversation went
 on in the background, that tab's line shows the conversation's state.
@@ -3007,6 +3022,11 @@ all of them can be set with `aht config --set name=value` and put back with
 - `notify_limit` (on) — a session stopped at Claude's usage limit.
 - `session_corner` (off) — the app (on Windows, the tray) lists the open
   Claude sessions in a corner of the screen (*Sessions in the corner*).
+- `corner_hotkey` (none) — a shortcut that shows or hides that list from
+  any program, written like `ctrl+opt+cmd+s` (opt is Alt and cmd the
+  Windows key on a PC); empty for none.
+- `corner_transparency` (0) — how much of what is behind the list shows
+  through it, 0 to 80 (%).
 - `chimes` (off) — the app plays a chime when a session here is done or
   waits for you (*Chimes when a session is done or waits for you*).
 - `chime_done` (Bloom), `chime_waiting` (Doorbell), `chime_limit` (Ebb) —

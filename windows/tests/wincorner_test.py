@@ -52,6 +52,17 @@ def rec(sid, status, cwd="C:\\w\\proj", at=None, **kw):
     return r
 
 
+print("\n[transparency]")
+ck("0 % is opaque, 80 % lets most show through",
+   (C.alpha_of(0), C.alpha_of(50), C.alpha_of(80)) == (255, 128, 51))
+_c = C.Corner.__new__(C.Corner)
+_c.hwnd, _c.transparency = None, 0
+_c.set_transparency(95)
+_t1 = _c.transparency
+_c.set_transparency("x")
+ck("the list takes at most 80 %, and nonsense as none (no window yet)",
+   (_t1, _c.transparency) == (80, 0), (_t1, _c.transparency))
+
 print("\n[ages]")
 ck("under a minute is now", C.age(59) == "now")
 ck("minutes, hours, days", (C.age(61), C.age(3 * 3600 + 5), C.age(2 * 86400)) == ("1m", "3h", "2d"))

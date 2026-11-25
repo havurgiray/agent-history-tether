@@ -702,7 +702,8 @@ if os.name == "nt":
             ("EnableWindow", W.BOOL, [H, W.BOOL]), ("SetFocus", H, [H]),
             ("GetWindowTextW", ctypes.c_int, [H, W.LPWSTR, ctypes.c_int]),
             ("GetWindowTextLengthW", ctypes.c_int, [H]),
-            ("IsWindow", W.BOOL, [H]), ("PostQuitMessage", None, [ctypes.c_int])):
+            ("IsWindow", W.BOOL, [H]), ("PostQuitMessage", None, [ctypes.c_int]),
+            ("SetLayeredWindowAttributes", W.BOOL, [H, W.COLORREF, ctypes.c_ubyte, W.DWORD])):
         f = getattr(_u, fn)
         f.restype, f.argtypes = res, args
     try:
@@ -740,6 +741,7 @@ WS_POPUP, WS_VISIBLE, WS_CHILD, WS_TABSTOP = 0x80000000, 0x10000000, 0x40000000,
 WS_CAPTION, WS_SYSMENU, WS_BORDER = 0xC00000, 0x80000, 0x800000
 WS_EX_TOPMOST, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x8, 0x80, 0x08000000
 WS_EX_DLGMODALFRAME, WS_EX_CLIENTEDGE = 0x1, 0x200
+WS_EX_LAYERED, LWA_ALPHA = 0x80000, 0x2
 CS_DBLCLKS, CS_DROPSHADOW = 0x8, 0x20000
 SWP_NOZORDER, SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x4, 0x10, 0x40
 SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
@@ -976,6 +978,11 @@ def snapshot(m: Model, path: str, dark: bool = False, width: int = 260, most: in
     return w, h
 
 
+def alpha_of(transparency) -> int:
+    """corner_transparency (%) as a layered window's alpha, 0-255."""
+    return round(255 * (100 - max(0, min(100, transparency))) / 100)
+
+
 class Corner:
     """The list's window.  `hooks`: what the tray lends it — open_window(path,
     do), switch_off(), ask(title, text, no_default=False) -> bool (Yes or No;
@@ -1002,6 +1009,7 @@ class Corner:
         self.queue = []
         self.lock = threading.Lock()
         self.width, self.most, self.spot = 260, 12, None
+        self.transparency = 0           # %, corner_transparency (the tray sets it)
         try:
             j = json.loads(self.place_file.read_text(encoding="utf-8"))
             self.width = max(150, min(720, int(j.get("width") or 260)))
@@ -1022,11 +1030,14 @@ class Corner:
         wc.hCursor = _u.LoadCursorW(None, ctypes.c_void_p(IDC_ARROW))
         wc.lpszClassName = "aht_corner_wnd"
         _u.RegisterClassW(ctypes.byref(wc))
-        self.hwnd = _u.CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        # layered: the whole list can let what is behind it show through
+        self.hwnd = _u.CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                                       | WS_EX_LAYERED,
                                        "aht_corner_wnd", "aht sessions", WS_POPUP,
                                        0, 0, 10, 10, None, None, hinst, None)
         if not self.hwnd:
             raise OSError(f"no window for the session corner (error {ctypes.get_last_error()})")
+        self._apply_transparency()      # a layered window shows nothing until this
         if _dwm:
             pref = ctypes.c_int(DWMWCP_ROUND)
             _dwm.DwmSetWindowAttribute(ctypes.c_void_p(self.hwnd), DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -1041,6 +1052,20 @@ class Corner:
 
     def shown(self) -> bool:
         return bool(self.hwnd) and bool(_u.IsWindowVisible(self.hwnd))
+
+    def set_transparency(self, pct):
+        """How much of what is behind the list shows through it, 0-80 %."""
+        try:
+            pct = max(0, min(aht.CORNER_MOST_TRANSPARENT, int(pct or 0)))
+        except (TypeError, ValueError):
+            pct = 0
+        if pct != self.transparency:
+            self.transparency = pct
+            self._apply_transparency()
+
+    def _apply_transparency(self):
+        if self.hwnd:
+            _u.SetLayeredWindowAttributes(self.hwnd, 0, alpha_of(self.transparency), LWA_ALPHA)
 
     def show(self):
         if not self.hwnd:

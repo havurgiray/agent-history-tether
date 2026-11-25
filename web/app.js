@@ -3743,6 +3743,61 @@ async function addMachine() {
 function group(title, topic, ...kids) {
   return h("div", { class: "group" }, h("div", { class: "title" }, title, topic ? helpBtn(topic) : null), h("div", { class: "box stack" }, kids));
 }
+/** "ctrl+opt+s" as Windows writes it: Ctrl+Alt+S (opt is Alt, cmd the
+ * Windows key). */
+function shortcutLabel(spec) {
+  const names = { ctrl: "Ctrl", opt: "Alt", shift: "Shift", cmd: "Win", space: "Space" };
+  return spec ? spec.split("+").map((p) => names[p] || p.toUpperCase()).join("+") : "";
+}
+/** The key of a key press as aht spells it, or "" for one it does not take
+ * (a modifier alone, F5, …).  The letter the layout gives, as Windows
+ * registers it; with Ctrl+Alt (AltGr) or Shift that may be another character,
+ * then the key's place. */
+function shortcutKey(e) {
+  const k = (e.key || "").toLowerCase();
+  if (/^[a-z0-9]$/.test(k)) return k;
+  const c = e.code || "";
+  if (/^Key[A-Z]$/.test(c)) return c.slice(3).toLowerCase();
+  if (/^Digit[0-9]$/.test(c)) return c.slice(5);
+  return { Space: "space", Slash: "/", Period: "." }[c] || "";
+}
+/** Sessions in the corner: the shortcut that shows or hides them, and how
+ * much of what is behind them shows through.  The tray looks at both every
+ * two seconds. */
+function cornerLook() {
+  const spec = S.config.corner_hotkey || "";
+  const hint = h("span", { class: "dim small" });
+  const wipe = h("button", { class: "small", text: "Clear", disabled: !spec,
+    onclick: () => { wipe.disabled = true; box.value = ""; setConfig("corner_hotkey", ""); } });
+  const box = h("input", { type: "text", readonly: true, value: shortcutLabel(spec), placeholder: "none: click here, then press the keys", style: "width:230px",
+    onfocus: () => { hint.textContent = "Press the keys now (Esc: as it was)"; },
+    onblur: () => { hint.textContent = ""; box.value = shortcutLabel(S.config.corner_hotkey || ""); },
+    onkeydown: async (e) => {
+      if (e.key === "Tab") return;
+      e.preventDefault();
+      if (e.key === "Escape") return box.blur();
+      if (["Control", "Alt", "Shift", "Meta", "AltGraph", "OS"].includes(e.key)) return;   // more to come
+      const key = shortcutKey(e);
+      if (!key) { hint.textContent = "That key cannot be a shortcut: use a letter, a digit, Space, / or ."; return; }
+      const mods = [e.ctrlKey && "ctrl", e.altKey && "opt", e.shiftKey && "shift", e.metaKey && "cmd"].filter(Boolean);
+      if (!mods.some((m) => m !== "shift")) { hint.textContent = "Hold Ctrl, Alt or the Windows key with it"; return; }
+      const want = mods.concat([key]).join("+");
+      wipe.disabled = false;
+      const saving = setConfig("corner_hotkey", want);     // S.config first: the blur shows it
+      box.blur();
+      await saving;
+    } });
+  const pct = Number(S.config.corner_transparency || 0);
+  const shows = h("span", { class: "dim", text: `${pct}%` });
+  const slider = h("input", { type: "range", min: 0, max: 80, step: 5, value: pct, style: "width:180px",
+    oninput: (e) => { shows.textContent = `${e.target.value}%`; },
+    onchange: (e) => setConfig("corner_transparency", Number(e.target.value)) });
+  return h("div", { class: "corner-look" },
+    h("div", { class: "row" }, "Show or hide them with:", box,
+      wipe, hint),
+    h("div", { class: "row" }, "Transparency:", slider, shows),
+    h("div", { class: "dim small", text: "The shortcut works in every program. On keyboards with AltGr, Ctrl+Alt with a key can be a character (Ctrl+Alt+Q is @ on a German one): add Shift, or choose another key." }));
+}
 function check(label, key, def = true, hint) {
   return h("label", { class: "check" }, h("input", { type: "checkbox", checked: flag(key, def),
     onchange: (e) => setConfig(key, e.target.checked) }), label, hint ? h("span", { class: "dim small", text: hint }) : null);
@@ -3803,6 +3858,7 @@ function drawSettings(m) {
     // the tray shows it (Windows); it looks at the setting every two seconds
     ON_WINDOWS() ? h("div", { class: "row" }, check("Show the open Claude sessions at the bottom right of the screen", "session_corner", false),
       h("span", { class: "dim small", text: "Sessions in the corner; a right-click on one offers Branch… and Send to a machine" })) : null,
+    ON_WINDOWS() ? cornerLook() : null,
     h("div", { class: "row" }, "Also send them to my phone:", phone, h("button", { text: "Save", onclick: () => setConfig("notify_phone", phone.value.trim()) }),
       h("button", { text: "Send a Test", onclick: async () => { const r = await run(["notices", "--test"]); toast(r.out.trim() || "Sent."); } })),
     h("div", { class: "dim small", text: "ntfy: a topic you follow in the free ntfy app. Anyone who knows an ntfy.sh topic's name can read it, so choose a name that is hard to guess." })));

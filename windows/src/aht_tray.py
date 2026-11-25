@@ -63,6 +63,8 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 WM_NULL, WM_DESTROY, WM_TIMER, WM_APP = 0x0, 0x2, 0x113, 0x8000
 WM_LBUTTONUP, WM_RBUTTONUP = 0x202, 0x205
 WM_TRAY = WM_APP + 1
+WM_HOTKEY, HOTKEY_CORNER = 0x0312, 1
+MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
 NIN_BALLOONUSERCLICK = 0x0405                   # WM_USER + 5: a click on a notice
 MF_STRING, MF_GRAYED, MF_CHECKED, MF_POPUP, MF_SEPARATOR = 0x0, 0x1, 0x8, 0x10, 0x800
 TPM_RIGHTBUTTON, TPM_NONOTIFY, TPM_RETURNCMD = 0x2, 0x80, 0x100
@@ -140,6 +142,10 @@ user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LP
                                    ctypes.c_int, ctypes.c_int, wintypes.HWND,
                                    wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
 user32.DestroyMenu.argtypes = [wintypes.HMENU]
+user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+user32.RegisterHotKey.restype = wintypes.BOOL
+user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.UnregisterHotKey.restype = wintypes.BOOL
 user32.DestroyMenu.restype = wintypes.BOOL
 user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND,
                                wintypes.UINT, wintypes.UINT]
@@ -540,10 +546,15 @@ def corner_sync():
     """Show or hide the session corner as `session_corner` says (this menu,
     the window's Settings or `aht config` set it); the sessions handed over
     to other machines are listed again every 15 s, aside."""
+    _corner_hotkey()
     want = bool(aht.cfg_get("session_corner"))
     c = CORNER[0]
     if want and (c is None or not c.shown()):
-        _corner().show()
+        _corner()
+        _corner_look()
+        CORNER[0].show()
+    elif want:
+        _corner_look()
     elif not want and c is not None and c.shown():
         c.hide()
     # also at once when a handover or a take-back ended
@@ -557,6 +568,64 @@ def _corner_away():
     if c is not None:
         c.m.away_stale = False
         c.m.away, c.m.machines = aht.corner_away(), sorted(aht.remotes_config())
+
+
+# ---- the corner's shortcut, and how much shows through it ------------------
+
+HOTKEY = [""]           # the shortcut registered now ("" = none)
+
+
+def hotkey_keys(spec):
+    """aht's spelling ("ctrl+opt+s") as RegisterHotKey's modifiers and
+    virtual key; None for none.  opt is Alt, cmd the Windows key."""
+    if not spec:
+        return None
+    *mods, key = spec.split("+")
+    bits = MOD_NOREPEAT
+    for m, b in (("ctrl", MOD_CONTROL), ("opt", MOD_ALT), ("shift", MOD_SHIFT),
+                 ("cmd", MOD_WIN)):
+        if m in mods:
+            bits |= b
+    vk = {"space": 0x20, "/": 0xBF, ".": 0xBE}.get(key) or ord(key.upper())
+    return bits, vk
+
+
+def hotkey_label(spec):
+    """"ctrl+opt+s" as Windows writes it: Ctrl+Alt+S."""
+    if not spec:
+        return ""
+    names = {"ctrl": "Ctrl", "opt": "Alt", "shift": "Shift", "cmd": "Win",
+             "space": "Space"}
+    return "+".join(names.get(p, p.upper()) for p in spec.split("+"))
+
+
+def _corner_hotkey():
+    """The shortcut that shows or hides the corner, as `corner_hotkey` says:
+    registered again when the setting changes; one another program holds
+    already is said once, in a notice."""
+    try:
+        want = aht.hotkey_spec(aht.cfg_get("corner_hotkey") or "")
+    except ValueError:
+        want = ""
+    if want == HOTKEY[0]:
+        return
+    if HOTKEY[0]:
+        user32.UnregisterHotKey(HWND, HOTKEY_CORNER)
+    HOTKEY[0] = want
+    keys = hotkey_keys(want)
+    if keys and not user32.RegisterHotKey(HWND, HOTKEY_CORNER, *keys):
+        err = ctypes.get_last_error()
+        tray_log(f"the corner's shortcut {want} was not registered (error {err})",
+                 level="warn")
+        balloon("Shortcut not set",
+                f"{hotkey_label(want)} is taken by another program. Choose another one "
+                "in aht's Settings → Notices.")
+
+
+def _corner_look():
+    c = CORNER[0]
+    if c is not None:
+        c.set_transparency(aht.cfg_get("corner_transparency") or 0)
 
 
 def corner_off():
@@ -1100,7 +1169,9 @@ def build_menu():
     sep(root)
 
     add(root, "Open aht…", act_open_window)
-    add(root, "Sessions in the Corner", act_toggle_corner,
+    # a menu line's tab: Windows puts what follows at the right, as a shortcut
+    add(root, "Sessions in the Corner" + ("\t" + hotkey_label(HOTKEY[0]) if HOTKEY[0] else ""),
+        act_toggle_corner,
         checked=bool(aht.cfg_get("session_corner")))
     # a project another machine handed over here: no session started here
     came = arrivals()
@@ -1228,6 +1299,10 @@ def wnd_proc(hwnd, msg, wparam, lparam):
             show_menu()
         elif lparam == NIN_BALLOONUSERCLICK:      # a notice: open the window
             notice_clicked()                      # (an arrival's: Continue here)
+        return 0
+    if msg == WM_HOTKEY:
+        if wparam == HOTKEY_CORNER:
+            _run_action(act_toggle_corner)
         return 0
     if msg == WM_TIMER:
         try:

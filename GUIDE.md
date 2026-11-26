@@ -1020,8 +1020,14 @@ with its ×.
   keys, for example ⌃⌥⌘S (on Windows, Ctrl+Alt+S). It needs Control,
   Option or Command (on Windows, Ctrl, Alt or the Windows key) and one
   letter, digit, Space, / or `.`; **Clear** takes it away. None is set
-  until you choose one. When another program has that shortcut already,
-  aht says so (on Windows in a notice) and you choose another. On a
+  until you choose one. On a Mac, keys that macOS or another app takes
+  first never reach the field: when nothing happens as you press them,
+  choose others. When macOS itself uses the shortcut (System Settings →
+  Keyboard → Keyboard Shortcuts, for example ⌃⌥⇧⌘1 for *Switch to
+  Desktop 1*), Settings says so under the field. An app that watches
+  every key press (BetterTouchTool, say) can take it without aht knowing.
+  On Windows, when another program has that shortcut already, a notice
+  says so and you choose another. On a
   keyboard with AltGr, Ctrl+Alt with a key may type a character
   (Ctrl+Alt+Q is @ on a German keyboard): add Shift, or choose another
   key. From a terminal: `aht config --set corner_hotkey=ctrl+opt+cmd+s`.

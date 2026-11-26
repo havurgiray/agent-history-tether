@@ -9913,6 +9913,60 @@ func menuKey(_ spec: String) -> (String, NSEvent.ModifierFlags)? {
     return (key == "space" ? " " : key, f)
 }
 
+/// What macOS itself does with a shortcut (System Settings → Keyboard →
+/// Keyboard Shortcuts), nil when it does nothing with it.  macOS gets those
+/// keys before any app, and still lets an app register them, so a clash shows
+/// only here.  Another app that watches every key press shows nowhere.
+let MACOS_SHORTCUT_NAMES: [Int: String] = [
+    28: "save a picture of the screen", 29: "copy a picture of the screen",
+    30: "save a picture of a selected area", 31: "copy a picture of a selected area",
+    184: "show the screenshot and recording options",
+    32: "show Mission Control", 33: "show an app's windows", 36: "show the desktop",
+    52: "turn Dock hiding on or off", 60: "select the previous input source",
+    61: "select the next input source", 64: "show Spotlight search",
+    65: "show the Finder search window", 79: "move to the space on the left",
+    81: "move to the space on the right", 98: "show the Help menu",
+    163: "show Notification Center", 175: "turn Do Not Disturb on or off",
+]
+/// The shortcuts macOS has on until someone changes them: they are not in its
+/// preferences file until then.  [key code, modifiers as macOS writes them]
+let MACOS_SHORTCUT_DEFAULTS: [Int: (Int, Int)] = [
+    28: (kVK_ANSI_3, 0x120000), 29: (kVK_ANSI_3, 0x160000), 30: (kVK_ANSI_4, 0x120000),
+    31: (kVK_ANSI_4, 0x160000), 184: (kVK_ANSI_5, 0x120000), 52: (kVK_ANSI_D, 0x180000),
+    64: (kVK_Space, 0x100000), 65: (kVK_Space, 0x180000), 98: (kVK_ANSI_Slash, 0x120000),
+]
+
+/// -> (what macOS does with it, it acts only once that desktop exists)
+func macOSUse(_ spec: String,
+              _ table: [String: Any]? = nil) -> (what: String, desktop: Bool)? {
+    let p = spec.lowercased().split(separator: "+").map(String.init)
+    guard let key = p.last, let code = KEY_CODES[key] else { return nil }
+    var mods = 0
+    if p.contains("shift") { mods |= 0x20000 }
+    if p.contains("ctrl") { mods |= 0x40000 }
+    if p.contains("opt") { mods |= 0x80000 }
+    if p.contains("cmd") { mods |= 0x100000 }
+    let set = table ?? (CFPreferencesCopyAppValue("AppleSymbolicHotKeys" as CFString,
+                                                  "com.apple.symbolichotkeys" as CFString)
+                        as? [String: Any]) ?? [:]
+    var keys: [Int: (Int, Int)] = MACOS_SHORTCUT_DEFAULTS
+    for (k, v) in set {
+        guard let id = Int(k) else { continue }
+        keys[id] = nil                   // changed or turned off: what the file says
+        guard let e = v as? [String: Any], (e["enabled"] as? Bool) ?? false,
+              let ps = (e["value"] as? [String: Any])?["parameters"] as? [Int],
+              ps.count == 3 else { continue }
+        keys[id] = (ps[1], ps[2])
+    }
+    // fn (0x800000) or a key-pad flag makes it another shortcut than ours
+    for (id, (c, m)) in keys.sorted(by: { $0.key < $1.key })
+    where c == code && m & 0xFE0000 == mods {
+        if (118...133).contains(id) { return ("switch to Desktop \(id - 117)", true) }
+        return (MACOS_SHORTCUT_NAMES[id] ?? "one of its keyboard shortcuts", false)
+    }
+    return nil
+}
+
 /// Records a shortcut: a click, then the keys (Esc: as it was).  The key's
 /// place on the keyboard is kept, as macOS registers it.
 struct ShortcutField: View {
@@ -9925,16 +9979,30 @@ struct ShortcutField: View {
     var spec: String { m.text(key, "") }
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button(recording ? "Press the keys…" : spec.isEmpty ? "Record Shortcut" : hotkeyLabel(spec)) {
-                recording ? stop() : start()
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Button(recording ? "Press the keys…" : spec.isEmpty ? "Record Shortcut" : hotkeyLabel(spec)) {
+                    recording ? stop() : start()
+                }
+                if !spec.isEmpty && !recording {
+                    Button("Clear") { m.setChecked(key, "", "") }
+                }
+                if !hint.isEmpty {
+                    Text(hint).font(.caption).foregroundColor(.secondary)
+                }
             }
-            if !spec.isEmpty && !recording {
-                Button("Clear") { m.setChecked(key, "", "") }
-            }
-            if !hint.isEmpty {
-                Text(hint).font(.caption).foregroundColor(.secondary)
-            } else if !spec.isEmpty && m.hotkeyTaken == spec && !recording {
+            if recording {
+                // keys macOS or another app takes first never come here
+                Text("When keys do nothing here, macOS or another app already uses them.")
+                    .font(.caption).foregroundColor(.secondary)
+            } else if !spec.isEmpty, let use = macOSUse(spec) {
+                Text("macOS uses \(hotkeyLabel(spec)) to \(use.what)"
+                     + (use.desktop ? " (once that desktop exists)" : "")
+                     + " and gets it first: choose another one, or turn it off in "
+                     + "System Settings → Keyboard → Keyboard Shortcuts.")
+                    .font(.caption).foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !spec.isEmpty && m.hotkeyTaken == spec {
                 Text("Another app uses this shortcut: choose another one.")
                     .font(.caption).foregroundColor(.orange)
             }
@@ -11370,7 +11438,7 @@ struct SettingsView: View {
                              + "Sessions in the Corner.")
                             .font(.caption).foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: 8) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("Show or hide them with").frame(width: 170, alignment: .leading)
                             ShortcutField(key: "corner_hotkey")
                             Spacer()
@@ -13867,6 +13935,10 @@ final class TrayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
             cornerHotkey = keys
             let ok = registerHotKey(keys, slot: 2) { [weak self] in self?.toggleCorner() }
             model.hotkeyTaken = ok ? "" : keys
+            if let use = macOSUse(keys) {
+                AppLog.shared.note("the shortcut \(keys) is macOS's to \(use.what): "
+                                   + "it gets the keys first", level: "warn")
+            }
         }
         corner.transparency = model.number("corner_transparency", 0)
         if model.flag("session_corner", false) {
@@ -16421,13 +16493,34 @@ if CommandLine.arguments.contains("--selftest") {
     }
     let cornerWsOK = pw.isEmpty
     print("CORNER WORKSPACE \(cornerWsOK ? "OK" : "FAIL — " + pw.joined(separator: "; "))")
+    // macOS's own shortcuts: the ones in its file, and the ones it has on until changed
+    var mk: [String] = []
+    let table: [String: Any] = [
+        "118": ["enabled": true, "value": ["parameters": [49, 18, 1966080], "type": "standard"]],
+        "119": ["enabled": false, "value": ["parameters": [50, 19, 1966080], "type": "standard"]],
+        "64": ["enabled": false, "value": ["parameters": [32, 49, 1048576], "type": "standard"]],
+        "233": ["enabled": true, "value": ["parameters": [109, 46, 1048576], "type": "standard"]],
+        "32": ["enabled": true, "value": ["parameters": [65535, 1, 12451840], "type": "standard"]],
+    ]
+    if macOSUse("ctrl+opt+shift+cmd+1", table)?.what != "switch to Desktop 1"
+        || macOSUse("ctrl+opt+shift+cmd+1", table)?.desktop != true { mk.append("desktop 1") }
+    if macOSUse("ctrl+opt+shift+cmd+2", table) != nil { mk.append("desktop 2 is off") }
+    if macOSUse("cmd+space", table) != nil { mk.append("Spotlight is off") }
+    if macOSUse("shift+cmd+3", table)?.what != "save a picture of the screen" { mk.append("default 28") }
+    if macOSUse("cmd+m", table)?.what != "one of its keyboard shortcuts" { mk.append("unnamed") }
+    if macOSUse("ctrl+opt+shift+cmd+s", table) != nil { mk.append("fn shortcut matched") }
+    if macOSUse("ctrl+opt+shift+cmd+q", table) != nil || macOSUse("", table) != nil {
+        mk.append("free one matched")
+    }
+    let macKeysOK = mk.isEmpty
+    print("MACOS SHORTCUTS \(macKeysOK ? "OK" : "FAIL — " + mk.joined(separator: "; "))")
     print("WELCOME LOGIN ANSWER \(loginOK ? "OK" : "FAIL — \(said), \(step ?? [:])")")
     exit(r.ok && bad.isEmpty && setupOK && apartOK && plistOK && marksOK && namesOK && handingOK
          && releaseOK && pauseOK && backOnOK && offsiteOK && fetchPartialOK && relayOK && dialogOK && samplesOK
          && relaySamplesOK && watchOK && groupsOK && staleOK && searchOK && phase3OK && loginOK
          && pickOK && doneOK && menuOK && twinOK && phase4OK && fix1OK && fix2OK && fix3OK && fix4OK
          && pause5OK && phase5OK && transferOK && phase6OK && bringOK && phase7OK && fix7OK
-         && perm7bOK && phase7bOK && kimi7bOK && opDryOK && problemOK && cornerWsOK ? 0 : 1)
+         && perm7bOK && phase7bOK && kimi7bOK && opDryOK && problemOK && cornerWsOK && macKeysOK ? 0 : 1)
 }
 
 // chimes: aht's own chimes as WAV files in DIR, to hear or look at them
@@ -16560,6 +16653,9 @@ if let i = CommandLine.arguments.firstIndex(of: "--snapshot"),
         demo.config = ["session_corner": true, "corner_hotkey": "ctrl+opt+cmd+s",
                        "corner_transparency": 30]
         snapshot(SettingsView().environmentObject(demo), dir + "/settings-corner.png",
+                 NSSize(width: 900, height: 2300))
+        demo.config["corner_hotkey"] = "shift+cmd+3"     // macOS's, unless changed here
+        snapshot(SettingsView().environmentObject(demo), dir + "/settings-corner-macos.png",
                  NSSize(width: 900, height: 2300))
         demo.config["corner_hotkey"] = "ctrl+opt+shift+k"
         demo.hotkeyTaken = "ctrl+opt+shift+k"

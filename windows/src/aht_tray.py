@@ -722,6 +722,20 @@ def act_reconcile():
     _in_thread(work)
 
 
+def act_save_workspace():
+    """Save Workspace Now: the terminal's tabs and their sessions as they are
+    this moment (as the corner list's right-click does); a notice says how
+    much it holds, or why nothing was saved."""
+    def work():
+        try:
+            res = aht.save_workspace_now()
+        except Exception as e:
+            tray_log("the tray's Save Workspace failed", e)
+            res = {"saved": None, "why": f"{type(e).__name__}: {e}"}
+        balloon(*wincorner.saved_notice(res))
+    _in_thread(work)
+
+
 WATCHING_OFF = ("Watching is off", "aht runs no watcher (watcher_owner is none in its "
                 "settings). The SessionStart hook still relinks projects you open.")
 
@@ -1173,6 +1187,7 @@ def build_menu():
     add(root, "Sessions in the Corner" + ("\t" + hotkey_label(HOTKEY[0]) if HOTKEY[0] else ""),
         act_toggle_corner,
         checked=bool(aht.cfg_get("session_corner")))
+    add(root, "Save Workspace Now", act_save_workspace)
     # a project another machine handed over here: no session started here
     came = arrivals()
     for name, label in came:

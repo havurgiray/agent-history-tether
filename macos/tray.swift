@@ -4538,6 +4538,22 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Save Workspace Now in the menu bar's menu: a notice says how much it
+    /// holds; why nothing was saved is said as Save Now in the sheet says it.
+    func saveWorkspaceFromMenu() {
+        busy("saving the workspace…") {
+            let res = ahtJSON(["workspace", "--save", "--json"])
+            DispatchQueue.main.async {
+                if self.showWorkspace { self.openWorkspaces(keepPick: true) }
+                if let why = workspaceNotSavedWhy(res) {
+                    _ = alert("Workspace not saved", why)
+                } else {
+                    notifyUser("Workspace saved", workspaceSavedCounts(res))
+                }
+            }
+        }
+    }
+
     func restoreWorkspace() {
         guard let id = workspacePick else { return }
         busy("opening the tabs…") {
@@ -11953,8 +11969,13 @@ func workspaceSavedText(_ res: [String: Any]?) -> String {
         return "Workspace not saved: " + ((res?["why"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                                           ?? (res == nil ? "aht gave no answer" : "nothing to save"))
     }
-    return "Workspace saved: " + counted(res["tabs"] as? Int ?? 0, "tab") + ", "
-        + counted(res["sessions"] as? Int ?? 0, "session")
+    return "Workspace saved: " + workspaceSavedCounts(res)
+}
+
+/// How much a saved workspace holds: "5 tabs, 12 sessions".
+func workspaceSavedCounts(_ res: [String: Any]?) -> String {
+    counted(res?["tabs"] as? Int ?? 0, "tab") + ", "
+        + counted(res?["sessions"] as? Int ?? 0, "session")
 }
 
 /// Save Now in the Restore Workspace sheet: why nothing was saved, in the
@@ -13865,6 +13886,11 @@ final class TrayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
             add("aht \(v) is out — What's New…", #selector(showUpdateFromMenu))
         }
         add("Search Sessions…", #selector(searchFromMenu))
+        if model.working == nil {
+            add("Save Workspace Now", #selector(saveWorkspaceFromMenu))
+        } else {
+            add(disabled: "Save Workspace Now")     // one piece of work at a time
+        }
         add("Sessions in the Corner", #selector(toggleCorner))
         menu.items.last?.state = model.flag("session_corner", false) ? .on : .off
         if let mk = menuKey(cornerHotkey), model.hotkeyTaken.isEmpty {
@@ -13912,6 +13938,8 @@ final class TrayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     @objc func reconcile() { model.reconcile() }
 
     @objc func updateClaudeFromMenu() { model.updateClaude() }
+
+    @objc func saveWorkspaceFromMenu() { model.saveWorkspaceFromMenu() }
 
     @objc func toggleCorner() {
         model.set("session_corner", model.flag("session_corner", false) ? "false" : "true")
@@ -16485,6 +16513,11 @@ if CommandLine.arguments.contains("--selftest") {
         || workspaceNotOpenedTitle(["applied": false, "blockers": ["x"]]) != "Not opened"
         || workspaceNotOpenedTitle(["blockers": ["x"]]) != "Not opened" {
         pw.append("not opened title")
+    }
+    if workspaceSavedCounts(["saved": "x.json", "tabs": 1, "sessions": 3]) != "1 tab, 3 sessions"
+        || workspaceSavedText(["saved": "x.json", "tabs": 2, "sessions": 1])
+            != "Workspace saved: 2 tabs, 1 session" {
+        pw.append("saved counts")
     }
     if !workspaceSavingRule(1).hasPrefix("Saved every minute while iTerm2 is open, and when")
         || !workspaceSavingRule(10).hasPrefix("Saved every 10 minutes while iTerm2 is open, and when")

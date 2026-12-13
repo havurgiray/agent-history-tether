@@ -25,9 +25,10 @@ first, and acts only with `--apply`.
 - **The ∞ in the menu bar.** The number next to it counts the sessions
   that wait for you. The menu shows the status (also a project where
   Claude stopped at its usage limit), **Open aht…**, **Guide**, **Search
-  Sessions…**, **Sessions in the Corner** and **Chimes** (each on or off),
-  **Find Moved Folders Now**, **Pause / Resume Watching** and **Quit**. It
-  changes nothing on its own, so a stray click is harmless.
+  Sessions…**, **Save Workspace Now**, **Sessions in the Corner** and
+  **Chimes** (each on or off), **Find Moved Folders Now**, **Pause / Resume
+  Watching** and **Quit**. It changes nothing on its own, so a stray click
+  is harmless.
 - **From anywhere:** ⌃⌥⌘A opens the search. **In Finder**, right-click a
   project folder: under **Quick Actions** (or **Services**) are *aht: Show
   in aht*, *What Changed*, *Journal*, *Search This Project* and *Continue
@@ -2617,8 +2618,10 @@ off.
   looks at the layout every 10 minutes, and also when a session gets a
   prompt. A layout that did not change is not saved again; its "last seen"
   time moves on. **Save Now** in the same sheet keeps it at once, and so
-  does **Save Workspace Now** in the corner list's right-click menu, which
-  also has **Restore Workspace…** (see *Sessions in the corner*). For three
+  does **Save Workspace Now** in the ∞ menu (on Windows, the tray's menu),
+  where a notice says how many tabs and sessions it holds, and in the
+  corner list's right-click menu, which also has **Restore Workspace…**
+  (see *Sessions in the corner*). For three
   minutes after **Open Them** the timer does not save: the sessions are
   still starting. Click a layout on the left to see what it would open.
   Settings → Restore my workspace changes how often.

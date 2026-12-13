@@ -250,6 +250,14 @@ with tempfile.TemporaryDirectory() as td:
     ck("…or why nothing was saved",
        C.saved_text({"saved": None, "why": "is Windows Terminal running?"})
        == "Workspace not saved: is Windows Terminal running?")
+    ck("from the tray's menu the same as a notice: how much it holds",
+       C.saved_notice({"saved": "x.json", "tabs": 2, "sessions": 1})
+       == ("Workspace saved", "2 tabs, 1 session"))
+    ck("…or why nothing was saved, as a sentence",
+       C.saved_notice({"saved": None, "why": "Windows Terminal is not open"})
+       == ("Workspace not saved", "Windows Terminal is not open.")
+       and C.saved_notice({"saved": None, "why": ""})
+       == ("Workspace not saved", "There was nothing to save."))
     WT = "Windows Terminal"
     OPENING = ("aht saves the workspace, ends every Claude session, closes Windows Terminal and "
                "starts it again with the same windows and tabs. Each session comes back in its "

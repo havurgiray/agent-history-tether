@@ -564,6 +564,15 @@ def saved_text(res: dict) -> str:
             f"{_count(int(res.get('sessions') or 0), 'session')}")
 
 
+def saved_notice(res: dict) -> tuple:
+    """Save Workspace Now from the tray's menu, as a notice: (title, text)."""
+    if not res.get("saved"):
+        return "Workspace not saved", _sentence(res.get("why") or "there was nothing to save")
+    return ("Workspace saved",
+            f"{_count(int(res.get('tabs') or 0), 'tab')}, "
+            f"{_count(int(res.get('sessions') or 0), 'session')}")
+
+
 def send_question(res: dict) -> str:
     """What the confirmation of Send to <machine> says."""
     h = res.get("handover") or {}

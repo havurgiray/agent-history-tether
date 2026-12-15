@@ -991,6 +991,28 @@ def phase1_unfinished(box, bhome, stubs, henv, hrun, J, hook, project_row):
        f"offsite: copying only adds; a backup there of another size stays as it is "
        f"({d.get('differs')})")
     (there / zs[0]).write_bytes(b"zip " + zs[0].encode())
+    # a backup a session was taken out of (aht sessions --delete --backups)
+    # goes over its copy there; one that only differs, or is damaged, never
+    sp = up / "20260106-000000.snap"
+    sm = up / "20260106-000000.meta.json"
+    core._write_manifest(sp, {"v": 1, "files": {}})
+    sm.write_text("{}")
+    J(orun("backup", "--offsite", "--json"))
+    first = (there / sp.name).read_bytes()
+    core._write_manifest(sp, {"v": 1, "files": {}, "note": "another one here"})
+    d = J(orun("backup", "--offsite", "--json"))
+    kept = (there / sp.name).read_bytes() == first and "p1/" + sp.name in d.get("differs", [])
+    sm.write_text(json.dumps({"sessions_deleted": 1}))
+    d = J(orun("backup", "--offsite", "--json"))
+    went = (there / sp.name).read_bytes() == sp.read_bytes() and d.get("replaced") == 1
+    good = sp.read_bytes()
+    sp.write_bytes(b"damaged here")
+    d = J(orun("backup", "--offsite", "--json"))
+    ck(kept and went and (there / sp.name).read_bytes() == good and not d.get("replaced"),
+       f"offsite: a backup a session was taken out of goes over its copy there; one that "
+       f"only differs, or is damaged here, does not ({kept}, {went}, {d.get('replaced')})")
+    for f in (sp, sm, there / sp.name, there / sm.name):
+        f.unlink()
     shutil.rmtree(up)
     d = J(orun("backup", "--offsite", "--json"))
     ck(d.get("removed") == 0 and zips(there) == zs,

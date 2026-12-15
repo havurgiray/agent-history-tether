@@ -23455,6 +23455,10 @@ def _to_trash(path: Path) -> str:
     "deleted" when Windows deleted it for good instead; "" when it stayed."""
     if os.environ.get("AHT_TRASH"):                     # tests: a stand-in Trash
         dst = Path(os.environ["AHT_TRASH"]) / path.name
+        n = 2
+        while os.path.lexists(dst):                     # as a Trash does: a name of its own
+            dst = dst.with_name(f"{path.name} {n}")
+            n += 1
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(path), str(dst))
         return "trash"
@@ -23760,8 +23764,24 @@ def _agent_offsite_prune(req: dict) -> dict:
             except OSError as _x:
                 warn(f"OFFSITE a kept backup was not removed: {f.name}: {_errmsg(_x)}")
         removed.append(rel)
-    gc = store_gc(base) if any(r.endswith(".snap") for r in removed) else None
+    # `gc`: snapshots there were replaced by ones a session was taken out of
+    gc = store_gc(base) if req.get("gc") or any(r.endswith(".snap") for r in removed) \
+        else None
     return {"ok": True, "removed": removed, "gc": gc}
+
+def _session_taken_out(snap: Path) -> bool:
+    """A backup here that differs from its copy there only because a session
+    was taken out of it (its meta file counts that), and that reads: only
+    such a one goes over the copy there.  Any other difference (a damaged
+    file here, say) leaves the copy there as it is."""
+    try:
+        if not int(json.loads(snap.with_suffix(".meta.json").read_text())
+                   .get("sessions_deleted") or 0):
+            return False
+        _read_manifest(snap)
+        return True
+    except Exception:
+        return False
 
 def _pruned_here(rel: str, mine: dict) -> bool:
     """A backup this computer pruned itself: newer ones of its project are
@@ -23822,6 +23842,18 @@ def offsite_push() -> dict:
         if r["ok"]:
             sent.update({k: mine[k] for k in newer})
             res["differs"] = [k for k in res["differs"] if k not in newer]
+    # a backup a session was taken out of (aht sessions --delete --backups)
+    # keeps its name: it goes over the copy there, and that machine then
+    # removes the pieces no snapshot there uses
+    redone = [k for k in res["differs"] if _is_snapshot(k) and k.endswith(".snap")
+              and _session_taken_out(here / k)]
+    if redone:
+        r = rem.send(str(here), there, only=redone)
+        if r["ok"]:
+            sent.update({k: mine[k] for k in redone})
+            res["differs"] = [k for k in res["differs"] if k not in redone]
+            res["replaced"] = len(redone)
+            rem.agent("offsite-prune", id=mid, files=[], floor=OFFSITE_FLOOR, gc=True)
     # only backups go there; a rewrite's copy stays until the user deletes it here
     pruned = sorted(k for k in sent if _is_snapshot(k) and k not in mine
                     and _pruned_here(k, mine))
@@ -25838,9 +25870,356 @@ def project_sessions(project: str) -> list:
     walk([k for k, r in rows.items() if r["parent"] is None], 0, frozenset())
     return out
 
+# ---- deleting a session: its files here, and (when asked) every backup's copy -- #
+
+# the agents whose sessions aht can take apart from the rest: one session's
+# own files, and its own files in a backup
+SESSION_DELETE_AGENTS = ("claude", "kimi", "codex")
+SESSION_OPEN_QUIET = 120        # s: a Kimi Code or Codex session that changed since may be open
+_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
+
+def _session_matchers(agent: str, sid: str, names: set):
+    """(in a snapshot, in rewrites/): whether a file belongs to the session.
+    A snapshot names its files "<backend>/<path in its store>": Claude Code's
+    conversation and its own folder, Kimi Code's session folder, Codex's
+    rollout file (its name ends in the id, or is one of `names`, the names
+    of its files here).  A copy made before a rewrite is matched by its
+    path's parts."""
+    if agent == "claude":
+        return (lambda n: n == f"claude/{sid}.jsonl" or n.startswith(f"claude/{sid}/"),
+                lambda parts: sid in parts or f"{sid}.jsonl" in parts)
+    if agent == "kimi":
+        return (lambda n: n.startswith(f"kimi-code/{sid}/"), lambda parts: sid in parts)
+    own = lambda name: name.endswith(f"-{sid}.jsonl") or name in names    # noqa: E731
+    return (lambda n: n.startswith("codex/") and own(n.rsplit("/", 1)[-1]),
+            lambda parts: bool(parts) and own(parts[-1]))
+
+def _session_live_parts(agent: str, sid: str) -> tuple:
+    """-> ([its files and folders here], its project or None).  Claude
+    Code's: the conversation, its folder (subagents, tool results), and the
+    session's own folders in file-history/ and session-env/."""
+    parts, project = [], None
+    for s in list_sessions(agents=[agent]):
+        if s["id"] != sid:
+            continue
+        f = Path(s["file"])
+        project = project or s.get("project")
+        if agent == "claude":
+            parts += [f, f.parent / sid]
+        elif agent == "kimi":
+            sd = f.parents[2]               # <bucket>/<session>/agents/main/wire.jsonl
+            parts.append(sd if sd.name == sid else f)
+        else:
+            parts.append(f)
+    if agent == "claude" and _SESSION_ID.fullmatch(sid):
+        ch = claude_home()
+        parts += [ch / "file-history" / sid, ch / "session-env" / sid]
+    seen, out = set(), []
+    for p in parts:
+        if os.path.lexists(p) and str(p) not in seen:
+            seen.add(str(p))
+            out.append(p)
+    return out, project
+
+def _tree_bytes(p: Path) -> int:
+    try:
+        if p.is_symlink() or not p.is_dir():
+            return p.lstat().st_size
+        return sum(f.lstat().st_size for f in p.rglob("*") if f.is_file() or f.is_symlink())
+    except OSError:
+        return 0
+
+def _tree_newest(p: Path) -> float:
+    try:
+        if p.is_symlink() or not p.is_dir():
+            return p.lstat().st_mtime
+        return max([p.lstat().st_mtime] + [f.lstat().st_mtime for f in p.rglob("*")])
+    except OSError:
+        return 0.0
+
+def _session_in_backups(in_snap, in_rewrites) -> dict:
+    """Every backup that holds the session: {"snaps": [(file, [its names
+    there])], "rewrites": [files], "problems": [...]}.  A backup that cannot
+    be read is a problem: whether it holds the session is not known."""
+    root = backups_root()
+    out = {"snaps": [], "rewrites": [], "problems": []}
+    for d in sorted(root.iterdir()) if root.is_dir() else []:
+        if not d.is_dir() or d.name == "objects" or not _SAFE_NAME.fullmatch(d.name):
+            continue
+        for z in sorted(list(d.glob("*.snap")) + list(d.glob("*.zip"))):
+            try:
+                with SnapshotReader(z) as rd:
+                    hit = [n for n in rd.names() if in_snap(n)]
+            except Exception as e:
+                out["problems"].append(f"the backup {d.name}/{z.name} could not be read: "
+                                       f"{_errmsg(e)}")
+                continue
+            if hit:
+                out["snaps"].append((z, hit))
+        rw = d / "rewrites"
+        if rw.is_dir() and not rw.is_symlink():
+            for dp, _dns, fns in os.walk(rw):
+                for n in fns:
+                    f = Path(dp) / n
+                    if in_rewrites(f.relative_to(rw).parts):
+                        out["rewrites"].append(f)
+    return out
+
+def _drop_from_snapshot(z: Path, names: list) -> None:
+    """Take files out of one backup: its list of files is written anew
+    without them (a zip of an older aht, anew without them), and its meta
+    file counts what is left.  The pieces only they used go at the store's
+    next clean-up (store_gc)."""
+    gone = set(names)
+    if z.suffix == ".zip":
+        import zipfile
+        tmp = z.with_name(f"{z.name}.{os.getpid()}.tmp")
+        try:
+            with zipfile.ZipFile(z) as src, zipfile.ZipFile(tmp, "w") as dst:
+                for i in src.infolist():
+                    if i.filename not in gone:
+                        dst.writestr(i, src.read(i), compress_type=i.compress_type)
+            os.replace(tmp, z)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+    else:
+        m = _read_manifest(z)
+        for n in gone:
+            m["files"].pop(n, None)
+        _write_manifest(z, m)
+    mp = z.with_suffix(".meta.json")
+    try:
+        meta = json.loads(mp.read_text())
+    except FileNotFoundError:
+        return                          # an older backup without its meta file
+    with SnapshotReader(z) as rd:
+        left = rd.names()
+        size = sum(rd.size(n) for n in left)
+    meta.update(files=len(left), bytes=size,
+                sessions=sum(1 for a in left if _SESSION_MEMBER.match(a)),
+                sessions_deleted=int(meta.get("sessions_deleted") or 0) + 1)
+    tmp = mp.with_name(f"{mp.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(meta, indent=2))
+    os.replace(tmp, mp)
+
+def _session_out_of_index(agent: str, sid: str, backup=None) -> None:
+    """The search index after a delete.  `backup`: a backup still holds the
+    session, so it stays findable, marked deleted, with that backup to
+    restore it from; otherwise its text leaves the index, and the space it
+    took is overwritten (secure_delete) and merged away."""
+    if not search_db().exists():
+        return
+    lock = open(str(search_db()) + ".lock", "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        db = _open_search_db()
+        try:
+            db.execute("pragma secure_delete = on")
+            key = f"{agent}:{sid}"
+            if backup is not None:
+                db.execute("update sessions set live = 0, source = ? where key = ?",
+                           (str(backup), key))
+            else:
+                db.execute("delete from msgs where agent = ? and session = ?", (agent, sid))
+                db.execute("delete from sessions where key = ?", (key,))
+                db.execute("insert into msgs(msgs) values ('optimize')")
+            db.execute("delete from files where agent = ? and session = ?", (agent, sid))
+            db.commit()
+        finally:
+            db.close()
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+def _session_in_index(sid: str) -> list:
+    """[(agent, title, project, live)] of the index's sessions with this id."""
+    if not search_db().exists():
+        return []
+    try:
+        db = _search_db_ro()
+        try:
+            return db.execute("select agent, title, project, live from sessions "
+                              "where session = ?", (sid,)).fetchall()
+        finally:
+            db.close()
+    except Exception:
+        return []
+
+def delete_session(sid: str, agent: str = None, backups: bool = False,
+                   apply: bool = False) -> dict:
+    """One session of Claude Code, Kimi Code or Codex, deleted when asked:
+    its files here go to the Trash (the Recycle Bin on Windows), never while
+    it is open; with `backups`, it is taken out of every backup too, for
+    good, and then also out of the search index.  Without `apply`: what
+    would go, and what stands in the way."""
+    res = {"session": sid, "agent": agent, "title": None, "project": None,
+           "live": [], "live_bytes": 0, "backups": [], "snapshots": 0, "rewrites": 0,
+           "in_index": False, "with_backups": bool(backups),
+           "offsite": cfg_get("offsite_backup") or None,
+           "blockers": [], "problems": [], "applied": False}
+    if not _SESSION_ID.fullmatch(sid or ""):
+        res["blockers"].append("that is not a session id")
+        return res
+    known = _session_in_index(sid)
+    if agent is None:
+        names = {a for a, *_ in known} & set(SESSION_DELETE_AGENTS) \
+            or {a for a in SESSION_DELETE_AGENTS if _session_live_parts(a, sid)[0]}
+        if len(names) > 1:
+            res["blockers"].append("sessions of more than one agent have this id: name "
+                                   "the agent (--agent " + "|".join(sorted(names)) + ")")
+            return res
+        agent = res["agent"] = next(iter(names), None) or next(iter(a for a, *_ in known), None)
+    if agent not in SESSION_DELETE_AGENTS:
+        name = AGENT_NAMES.get(agent, agent) if agent else None
+        res["blockers"].append(f"aht does not delete {name}'s sessions: delete it in {name} "
+                               "itself" if name else
+                               "aht finds this session neither here nor in a backup")
+        return res
+    row = next((r for r in known if r[0] == agent), None)
+    if row:
+        res.update(in_index=True, title=redact(row[1]) if row[1] else None,
+                   project=row[2] or None)
+    parts, project = _session_live_parts(agent, sid)
+    res["project"] = project or res["project"]
+    names = {p.name for p in parts}
+    in_snap, in_rw = _session_matchers(agent, sid, names)
+    held = _session_in_backups(in_snap, in_rw)
+    res["problems"] += held["problems"]
+    res["live"] = [{"path": str(p), "bytes": _tree_bytes(p)} for p in parts]
+    res["live_bytes"] = sum(x["bytes"] for x in res["live"])
+    owners = load_registry().get("projects", {})
+    by_uid = {}
+    for z, _n in held["snaps"]:
+        by_uid.setdefault(z.parent.name, []).append(z.stem)
+    res["backups"] = [{"uuid": u, "project": (owners.get(u) or {}).get("real_path"),
+                       "snapshots": len(st), "newest": max(st)} for u, st in sorted(by_uid.items())]
+    res["snapshots"] = len(held["snaps"])
+    res["rewrites"] = len(held["rewrites"])
+    if not parts and not held["snaps"] and not held["rewrites"] and not row:
+        res["blockers"].append("aht finds this session neither here nor in a backup")
+        return res
+    if not parts and not backups and (held["snaps"] or held["rewrites"]):
+        res["blockers"].append("only the backups hold this session now: remove it from "
+                               "them (--backups)")
+    if agent == "claude":
+        pids = [r["pid"] for r in running_sessions() if r.get("session") == sid]
+        if pids:
+            res["blockers"].append(f"the session is open in Claude Code (process {pids[0]}): "
+                                   "end it first, then delete it")
+    elif parts and time.time() - max(_tree_newest(p) for p in parts) < SESSION_OPEN_QUIET:
+        res["blockers"].append(f"it changed less than two minutes ago, so {AGENT_NAMES.get(agent, agent)} "
+                               "may still have it open: end it there, then try again")
+    for p in parts:
+        why = _trash_refusal(p, _tree_bytes(p))
+        if why:
+            res["blockers"].append(why)
+            break
+    if backups and held["problems"]:
+        res["blockers"].append("a backup could not be read, so whether it holds the session "
+                               "is not known: nothing is removed")
+    if not apply or res["blockers"]:
+        return res
+    # here first: a backup made meanwhile then finds nothing of it to keep
+    trashed = []
+    for p in parts:
+        try:
+            how = _to_trash(p)
+        except (OSError, shutil.Error, subprocess.SubprocessError) as e:
+            how, why = "", f": {_errmsg(e)}"
+        else:
+            why = ""
+        if not how:
+            res["problems"].append(f"{p} could not be moved to the {_trash_name()}{why}")
+            break
+        trashed.append(str(p))
+        if how == "deleted":
+            res["deleted_for_good"] = True
+    res["trashed"] = trashed
+    if len(trashed) < len(parts):
+        log(f"SESSION {agent}:{sid} not deleted: {res['problems'][-1]}", level="warn")
+        return res
+    removed = copies = 0
+    if backups:
+        for _round in range(2):         # once more for a backup that ran meanwhile
+            for z, members in held["snaps"]:
+                try:
+                    _drop_from_snapshot(z, members)
+                    removed += 1
+                except Exception as e:
+                    res["problems"].append(f"the backup {z.parent.name}/{z.name} kept it: "
+                                           f"{_errmsg(e)}")
+            for f in held["rewrites"]:
+                try:
+                    f.unlink()
+                    copies += 1
+                    d = f.parent
+                    while d.name != "rewrites" and not any(d.iterdir()):
+                        d.rmdir()
+                        d = d.parent
+                except OSError as e:
+                    res["problems"].append(f"{f} stayed: {_errmsg(e)}")
+            held = _session_in_backups(in_snap, in_rw)
+            if not held["snaps"] and not held["rewrites"]:
+                break
+        if held["snaps"] or held["rewrites"]:
+            res["problems"].append(f"{len(held['snaps']) + len(held['rewrites'])} backup "
+                                   "file(s) still hold it")
+        gc = store_gc()
+        res["freed"] = gc.get("bytes", 0)
+        res["pieces_removed"] = gc.get("removed", 0)
+    res["removed_from"] = removed
+    newest = max((z for z, _n in held["snaps"]), key=lambda z: (z.stem, z.parent.name),
+                 default=None)
+    try:
+        _session_out_of_index(agent, sid, None if backups or newest is None else newest)
+    except Exception as e:
+        res["problems"].append(f"the search index still lists it: {_errmsg(e)}")
+    res["applied"] = True
+    log(f"SESSION deleted {agent}:{sid} ({res['project'] or 'no project'}): "
+        f"{len(trashed)} item(s) to the {_trash_name()}"
+        + (f", taken out of {removed} backup(s) and {copies} copy(ies) made before a rewrite"
+           if backups else "")
+        + (f"; problems: {'; '.join(res['problems'])}" if res["problems"] else ""))
+    return res
+
+def _cmd_delete_session(args) -> int:
+    res = delete_session(args.delete, args.agent, args.backups, args.apply)
+    who = AGENT_NAMES.get(res.get("agent"), res.get("agent") or "?")
+    lines = [f"{res['title'] or res['session']}  ({who}"
+             + (f", {res['project']}" if res["project"] else "") + ")"]
+    if res["live"]:
+        lines.append(f"  here: {len(res['live'])} file(s) and folder(s), "
+                     f"{_human(res['live_bytes'])} — "
+                     + (f"moved to the {_trash_name()}" if res["applied"]
+                        else f"would go to the {_trash_name()}"))
+        for x in res["live"]:
+            lines.append(f"     {x['path']}")
+    if res["snapshots"] or res["rewrites"]:
+        n = res["snapshots"] + res["rewrites"]
+        where = ", ".join(b["project"] or b["uuid"] for b in res["backups"]) or "copies made " \
+            "before a rewrite"
+        lines.append(f"  backups: {n} hold it ({where}) — "
+                     + (("taken out, for good" if res["applied"] else
+                         "would be taken out, for good") if res["with_backups"]
+                        else "they keep it (add --backups to take it out of them too)"))
+        if res["with_backups"] and res["offsite"]:
+            lines.append(f"     the copy on {res['offsite']} follows at its next copy")
+    elif res["live"]:
+        lines.append("  no backup holds it")
+    if res["applied"] and res.get("freed"):
+        lines.append(f"  {_human(res['freed'])} freed in the backups")
+    for p in res["problems"]:
+        lines.append(f"  ! {p}")
+    if not args.apply and not res["blockers"]:
+        lines.append("(dry run — pass --apply to do it)")
+    return _emit(args, res, lines)
+
 def cmd_sessions(args):
     """Every indexed session, newest first: what the app puts in Spotlight.
     With a project: that project's sessions, branches under their origin."""
+    if getattr(args, "delete", None):
+        return _cmd_delete_session(args)
     if args.project:
         rows = project_sessions(args.project)
         if args.json:
@@ -30107,6 +30486,14 @@ def build_parser():
                        "project, its sessions with each branch under its origin")
     s.add_argument("project", nargs="?", help="only this project's sessions, as a tree")
     s.add_argument("--limit", type=int, default=500)
+    s.add_argument("--delete", metavar="SESSION",
+                   help="this session (its id) goes to the Trash; never while it is open "
+                        "(Claude Code, Kimi Code and Codex)")
+    s.add_argument("--agent", choices=SESSION_DELETE_AGENTS,
+                   help="with --delete: whose session it is, when the id alone does not say")
+    s.add_argument("--backups", action="store_true",
+                   help="with --delete: also take it out of every backup, for good")
+    s.add_argument("--apply", action="store_true", help="with --delete: do it")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_sessions)
 

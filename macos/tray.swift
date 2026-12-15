@@ -366,6 +366,28 @@ func loginItemPlist(_ bin: String) -> Data? {
         format: .xml, options: 0)
 }
 
+/// A question with a checkbox under it (off until ticked) -> (confirmed,
+/// ticked).  `safeDefault`: Return cancels, as for something for good.
+func alertCheck(_ title: String, _ body: String, confirm: String, check: String,
+                safeDefault: Bool = false) -> (ok: Bool, checked: Bool) {
+    let a = NSAlert()
+    a.messageText = title
+    a.informativeText = body
+    let yes = a.addButton(withTitle: confirm)
+    let no = a.addButton(withTitle: "Cancel")
+    no.keyEquivalent = "\u{1b}"
+    if safeDefault {
+        yes.keyEquivalent = ""
+        no.keyEquivalent = "\r"
+    }
+    a.showsSuppressionButton = true
+    a.suppressionButton?.title = check
+    a.suppressionButton?.state = .off
+    NSApp.activate(ignoringOtherApps: true)
+    let said = a.runModal()
+    return (said == .alertFirstButtonReturn, a.suppressionButton?.state == .on)
+}
+
 func choose(_ title: String, _ body: String, _ buttons: [String]) -> Int {
     let a = NSAlert()
     a.messageText = title
@@ -2421,6 +2443,58 @@ func searchHits(_ d: [String: Any]) -> [SearchHit] {
             restoreProject: restore?["project"] as? String)
     }
     return hits.filter { $0.machine == nil } + hits.filter { $0.machine != nil }
+}
+
+/// The agents whose sessions aht deletes (`aht sessions --delete`).
+let SESSION_DELETE_AGENTS: Set<String> = ["claude", "kimi", "codex"]
+
+/// What Delete… on a search result asks, from the dry run of `aht sessions
+/// --delete ID --backups --json`: nil when something stands in the way
+/// (its blockers say what).  `check`: the box that also takes it out of the
+/// backups, when it is here and backups hold it; `backups`: the delete
+/// takes it out of them without asking more (only they, or nothing, hold it).
+struct SessionDeleteAsk: Equatable {
+    let title: String, body: String, confirm: String
+    let check: String?, backups: Bool, forGood: Bool
+}
+
+func sessionDeleteAsk(_ d: [String: Any], title: String) -> SessionDeleteAsk? {
+    if !((d["blockers"] as? [String]) ?? []).isEmpty || d.isEmpty { return nil }
+    let live = (d["live"] as? [[String: Any]]) ?? []
+    let held = (d["snapshots"] as? Int ?? 0) + (d["rewrites"] as? Int ?? 0)
+    let projects = ((d["backups"] as? [[String: Any]]) ?? []).compactMap {
+        ($0["project"] as? String).map { ($0 as NSString).lastPathComponent }
+    }
+    let of = projects.isEmpty ? "" : " of " + projects.joined(separator: ", ")
+    let there = (d["offsite"] as? String).map {
+        " The copy on \($0) follows at its next copy." } ?? ""
+    let backupsLine = "\(held) backup\(held == 1 ? "" : "s")\(of) hold\(held == 1 ? "s" : "") it"
+    if !live.isEmpty {
+        let bytes = live.reduce(Int64(0)) { $0 + (($1["bytes"] as? NSNumber)?.int64Value ?? 0) }
+        return SessionDeleteAsk(
+            title: "Move “\(title)” to the Trash?",
+            body: "Its conversation and its own files here (\(live.count) item\(live.count == 1 ? "" : "s"), "
+                + byteText(NSNumber(value: bytes)) + ") go to the Trash, where Put Back brings "
+                + "them back. "
+                + (held > 0 ? backupsLine + " too. Unless you tick the box, the backups "
+                   + "keep it, and Search finds it as “deleted — in a backup”." + there
+                   : "No backup holds it."),
+            confirm: "Move to Trash",
+            check: held > 0 ? "Also take it out of the backups, for good" : nil,
+            backups: false, forGood: false)
+    }
+    if held > 0 {
+        return SessionDeleteAsk(
+            title: "Take “\(title)” out of the backups?",
+            body: backupsLine + ". It is taken out\(held == 1 ? "" : " of all of them"), for "
+                + "good: no restore brings it back afterwards." + there,
+            confirm: "Take It Out", check: nil, backups: true, forGood: true)
+    }
+    return SessionDeleteAsk(
+        title: "Take “\(title)” out of Search?",
+        body: "Neither its files nor a backup hold it any more; only the search index "
+            + "still lists it.",
+        confirm: "Take It Out", check: nil, backups: true, forGood: false)
 }
 
 /// `search --everywhere --json`'s `machines`: a line for each one that
@@ -4813,6 +4887,44 @@ final class AppModel: ObservableObject {
                 _ = alert(r.ok ? "Restored" : "Restoring did not work",
                           r.ok ? "Continue it from the result list." : r.out)
                 if r.ok { self.runSearch() }
+            }
+        }
+    }
+
+    /// Delete… on a search result: the dry run, the question, then the
+    /// delete; the search runs again, so the list shows what is left.
+    func deleteHit(_ h: SearchHit) {
+        guard h.machine == nil, SESSION_DELETE_AGENTS.contains(h.agent) else { return }
+        let base = ["sessions", "--delete", h.session, "--agent", h.agent, "--json"]
+        busy("looking at the session…") {
+            let d = ahtJSON(base + ["--backups"]) ?? [:]
+            DispatchQueue.main.async {
+                guard let q = sessionDeleteAsk(d, title: h.title) else {
+                    _ = alert("Not deleted", self.problems(d) ?? "aht gave no answer.")
+                    return
+                }
+                var backups = q.backups
+                if let box = q.check {
+                    let said = alertCheck(q.title, q.body, confirm: q.confirm, check: box)
+                    guard said.ok else { return }
+                    backups = said.checked
+                } else {
+                    guard alert(q.title, q.body, confirm: q.confirm, safeDefault: q.forGood)
+                    else { return }
+                }
+                self.busy(backups ? "taking it out of the backups…" : "moving it to the Trash…") {
+                    let r = ahtJSON(base + (backups ? ["--backups"] : []) + ["--apply"]) ?? [:]
+                    DispatchQueue.main.async {
+                        let left = ((r["problems"] as? [String]) ?? []).map { "• " + $0 }
+                        if r["applied"] as? Bool != true {
+                            _ = alert("Not deleted", self.problems(r)
+                                      ?? left.joined(separator: "\n\n"))
+                        } else if !left.isEmpty {
+                            _ = alert("Deleted, with problems", left.joined(separator: "\n\n"))
+                        }
+                        self.runSearch()
+                    }
+                }
             }
         }
     }
@@ -7311,6 +7423,13 @@ struct SearchHitView: View {
                         .disabled(!m.projects.contains { $0.path == p })
                 } else if !h.live, h.restoreProject != nil {
                     Button("Restore…") { m.restore(h) }.controlSize(.small)
+                }
+                if h.machine == nil && SESSION_DELETE_AGENTS.contains(h.agent) {
+                    Button("Delete…") { m.deleteHit(h) }.controlSize(.small)
+                        .disabled(m.working != nil)
+                        .help(h.live ? "Move this session to the Trash; the backups keep it "
+                                       + "unless you also take it out of them"
+                                     : "Take this session out of every backup, for good")
                 }
             }
             if let p = h.project {
@@ -16544,6 +16663,30 @@ if CommandLine.arguments.contains("--selftest") {
     if macOSUse("ctrl+opt+shift+cmd+s", table) != nil { mk.append("fn shortcut matched") }
     if macOSUse("ctrl+opt+shift+cmd+q", table) != nil || macOSUse("", table) != nil {
         mk.append("free one matched")
+    }
+    // Delete… on a search result: the question from the dry run
+    let liveDry: [String: Any] = ["live": [["path": "/a", "bytes": 2048], ["path": "/b", "bytes": 0]],
+                                  "snapshots": 2, "rewrites": 0,
+                                  "backups": [["project": "/x/Shop", "snapshots": 2]], "blockers": []]
+    let qa = sessionDeleteAsk(liveDry, title: "Fix it")
+    if qa?.title != "Move “Fix it” to the Trash?" || qa?.confirm != "Move to Trash"
+        || qa?.check != "Also take it out of the backups, for good" || qa?.backups != false
+        || !(qa?.body ?? "").contains("2 items")
+        || !(qa?.body ?? "").contains("2 backups of Shop hold it too") {
+        mk.append("delete live \(String(describing: qa))")
+    }
+    let qb = sessionDeleteAsk(["live": [], "snapshots": 1, "rewrites": 0, "offsite": "box",
+                               "backups": [["project": "/x/Shop", "snapshots": 1]]], title: "Old")
+    if qb?.title != "Take “Old” out of the backups?" || qb?.backups != true || qb?.check != nil
+        || qb?.forGood != true || !(qb?.body ?? "").hasPrefix("1 backup of Shop holds it. ")
+        || !(qb?.body ?? "").contains("The copy on box follows") {
+        mk.append("delete backups \(String(describing: qb))")
+    }
+    if sessionDeleteAsk(["live": [["path": "/a", "bytes": 1]], "snapshots": 0, "rewrites": 0],
+                        title: "New")?.check != nil
+        || sessionDeleteAsk(["blockers": ["open"], "live": [["path": "/a"]]], title: "x") != nil
+        || sessionDeleteAsk([:], title: "x") != nil {
+        mk.append("delete: no box without backups, nothing asked past a blocker")
     }
     let macKeysOK = mk.isEmpty
     print("MACOS SHORTCUTS \(macKeysOK ? "OK" : "FAIL — " + mk.joined(separator: "; "))")

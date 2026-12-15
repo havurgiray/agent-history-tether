@@ -310,8 +310,9 @@ document.addEventListener("keydown", (e) => {
 });
 
 /** A small question above everything: resolves to the label pressed, or
- * null.  `extra`: more under the text (a box with a Copy button, say). */
-function ask(title, body, buttons = ["Cancel", "OK"], extra) {
+ * null.  `extra`: more under the text (a box with a Copy button, say).
+ * `safe`: the first button (Cancel) has the keyboard, for what is for good. */
+function ask(title, body, buttons = ["Cancel", "OK"], extra, safe = false) {
   return new Promise((resolve) => {
     if (LOST) return resolve(null);   // the window says why nothing works
     const back = h("div", { class: "dialog-back", style: "position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:70;display:flex;align-items:center;justify-content:center;padding:20px" });
@@ -325,7 +326,7 @@ function ask(title, body, buttons = ["Cancel", "OK"], extra) {
           onclick: () => done(i === 0 && buttons.length > 1 ? null : b) }))));
     back.append(box);
     document.body.append(back);
-    box.querySelector("button.primary")?.focus();
+    (safe ? box.querySelector(".row button") : box.querySelector("button.primary"))?.focus();
   });
 }
 const confirmIt = async (title, body, ok, extra) => (await ask(title, body, ["Cancel", ok], extra)) === ok;
@@ -3405,6 +3406,55 @@ async function openWorkspaces() {
 
 // ---- Search -----------------------------------------------------------------------
 
+/** The agents whose sessions aht deletes (`aht sessions --delete`). */
+const SESSION_DELETE_AGENTS = ["claude", "kimi", "codex"];
+
+/** What Delete… on a search result asks, from the dry run of `aht sessions
+ * --delete ID --backups --json` (as the Mac app's sessionDeleteAsk): null
+ * when something stands in the way.  `check`: the box that also takes it
+ * out of the backups; `backups`: the delete does that without asking more. */
+function sessionDeleteAsk(d, title, bin = "Trash") {
+  if (!d || !Object.keys(d).length || (d.blockers || []).length) return null;
+  const live = d.live || [];
+  const held = (d.snapshots || 0) + (d.rewrites || 0);
+  const projects = (d.backups || []).map((b) => b.project && base(b.project)).filter(Boolean);
+  const of = projects.length ? " of " + projects.join(", ") : "";
+  const there = d.offsite ? ` The copy on ${d.offsite} follows at its next copy.` : "";
+  const line = `${held} backup${held === 1 ? "" : "s"}${of} hold${held === 1 ? "s" : ""} it`;
+  if (live.length) {
+    const size = live.reduce((n, x) => n + (Number(x.bytes) || 0), 0);
+    return { title: `Move “${title}” to the ${bin}?`, confirm: `Move to ${bin}`, backups: false, forGood: false,
+      body: `Its conversation and its own files here (${plural(live.length, "item")}, ${bytes(size)}) go to the ${bin}, where you can put them back. `
+        + (held ? `${line} too. Unless you tick the box, the backups keep it, and Search finds it as “deleted — in a backup”.${there}` : "No backup holds it."),
+      check: held ? "Also take it out of the backups, for good" : null };
+  }
+  if (held) return { title: `Take “${title}” out of the backups?`, confirm: "Take It Out", check: null, backups: true, forGood: true,
+    body: `${line}. It is taken out${held === 1 ? "" : " of all of them"}, for good: no restore brings it back afterwards.${there}` };
+  return { title: `Take “${title}” out of Search?`, confirm: "Take It Out", check: null, backups: true, forGood: false,
+    body: "Neither its files nor a backup hold it any more; only the search index still lists it." };
+}
+
+/** Delete… on a search result: the dry run, the question, the delete; then
+ * `again` searches anew, so the list shows what is left. */
+async function deleteHit(r, again) {
+  const args = ["sessions", "--delete", r.session, "--agent", r.agent, "--json"];
+  const d = await busy("looking at the session…", () => J(...args, "--backups"));
+  const q = sessionDeleteAsk(d, r.title || r.session, ON_WINDOWS() ? "Recycle Bin" : "Trash");
+  if (!q) return tell("Not deleted", (d.blockers || []).join("\n\n") || d.error || "aht gave no answer.");
+  let backups = q.backups;
+  const box = q.check ? h("input", { type: "checkbox" }) : null;
+  const said = await ask(q.title, q.body, ["Cancel", q.confirm],
+    box ? h("label", { class: "check" }, box, q.check) : null, q.forGood);
+  if (said !== q.confirm) return;
+  if (box) backups = box.checked;
+  const x = await busy(backups ? "taking it out of the backups…" : "moving it…",
+    () => J(...args, ...(backups ? ["--backups"] : []), "--apply"));
+  const left = (x.problems || []).join("\n\n");
+  if (!x.applied) await tell("Not deleted", (x.blockers || []).join("\n\n") || x.error || left || "aht gave no answer.");
+  else if (left) await tell("Deleted, with problems", left);
+  again();
+}
+
 function drawSearch(m) {
   const q = h("input", { type: "search", placeholder: "Words from any session, in any agent", value: S.query, style: "width:420px" });
   // every machine aht can ask (search --everywhere): asked in parallel, this
@@ -3455,6 +3505,7 @@ function drawSearch(m) {
       h("div", { class: "row" }, h("strong", { text: r.title || "(no title)" }),
         labelled ? h("span", { class: "badge" + (there ? " working" : ""), text: there ? r.machine : "this computer" }) : null,
         h("span", { class: "dim small", text: `${base(r.project)} · ${AGENTS[r.agent] || r.agent} · ${when(r.updated)}` }),
+        r.live === false ? h("span", { class: "badge waiting", text: "deleted — in a backup" }) : null,
         h("span", { class: "grow" }),
         // as the core offers them: only where the project folder is there
         fromPC ? h("span", { class: "dim small pc-hit", text: `Continue it on ${r.machine}`, title: `A Windows PC starts Pick Up and Leave a Note itself: on ${r.machine}, Leave a Note on this computer to go on with it here.` })
@@ -3465,7 +3516,10 @@ function drawSearch(m) {
             const x = await busy("restoring…", () => run(["restore", r.restore.project, "--uuid", r.restore.uuid, "--stamp", r.restore.stamp, "--apply"]));
             await tell(x.ok ? "Restored" : "Restoring did not work", x.ok ? "Continue it from the result list." : x.out + x.err);
             if (x.ok) go();
-          } }) : null));
+          } }) : null,
+        !there && SESSION_DELETE_AGENTS.includes(r.agent) ? h("button", { class: "small", text: "Delete…",
+          title: r.live === false ? "Take this session out of every backup, for good" : "Move this session to the Trash; the backups keep it unless you also take it out of them",
+          onclick: () => deleteHit(r, go) }) : null));
     for (const hit of r.hits || []) box.append(h("div", { class: "small" }, h("span", { class: "dim", text: (hit.role === "user" ? "you" : hit.role) + ": " }), inline(hit.snippet || "")));
     m.append(box);
   }

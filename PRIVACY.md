@@ -194,6 +194,15 @@ have sessions in each project it tracks.
   on macOS the title of its iTerm2 tab (`tab_names`, on by default), and
   on any system a name you give it in aht's window or with `aht tab-names
   --rename`.
+- **Deleting a session, when you ask** (Delete… in Search, `aht sessions
+  --delete`): a session of Claude Code, Kimi Code or Codex goes to the
+  Trash (on Windows the Recycle Bin only; what would be deleted for good
+  there is refused first, as for a history): its conversation and the
+  files that are only its own (for Claude Code also its folder next to
+  the conversation, and its folders in `~/.claude/file-history/` and
+  `~/.claude/session-env/`).  Never while it is open: for Claude Code aht
+  reads its records of open sessions; a Kimi Code or Codex session that
+  changed in the last two minutes counts as open.
 - **Only when you ask:** restoring a backup (adds missing files, never
   overwrites), taking a found secret out of the histories of Claude Code,
   Codex, Kimi Code and Antigravity (`aht secrets --redact`, copies kept
@@ -497,7 +506,15 @@ These files in `run/` are kept longer:
   two weeks, one a week for three months and one a month for a year; the
   newest always stays.  Older ones are deleted automatically, and so are
   the pieces no snapshot uses any more.  The copies in `rewrites/` are
-  kept until you delete them.  For the copies on another machine
+  kept until you delete them.  A session you delete from the backups
+  (`aht sessions --delete --backups`) is taken out of every snapshot that
+  holds it (each one's list of files is written anew without it, an older
+  ZIP anew without it, its `.meta.json` counts what is left and how many
+  sessions were taken out) and out of `rewrites/`; the pieces only it used
+  go at once, or, when written in the last hour, at the next clean-up.
+  Its rows leave the search index, which overwrites the space they took
+  (`secure_delete`) and merges its index anew.  A session only moved to
+  the Trash stays in the backups and in the index, marked deleted.  For the copies on another machine
   (`offsite_backup`) see [Backups there](#backups-there).
 - **After uninstalling.**  Backups stay until you delete them, so that
   removing aht never costs you a history.  `backup_enabled = false` stops
@@ -1004,7 +1021,11 @@ and removes a backup there only after this computer pruned it here (so
 the copies there thin out the same way), keeping at least 3 per project,
 and then the pieces no snapshot there uses; an older ZIP goes once the
 snapshot it became is there;
-it never removes the copies made before a rewrite there.  A folder that an older
+a snapshot a session was taken out of here (its `.meta.json` counts that,
+and it reads back) replaces its copy there, which then removes the pieces
+no snapshot there uses; any other snapshot there that differs from the
+one here stays as it is.
+It never removes the copies made before a rewrite there.  A folder that an older
 aht named after this computer is taken over only when everything in it
 is here too: its files move into this computer's folder (one that is
 there already, with the same size, is deleted), and the older folder is

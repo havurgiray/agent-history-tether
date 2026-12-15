@@ -814,6 +814,29 @@ were deleted since and live on only in a backup.
 - After an update from an earlier version, the index is built anew once,
   by itself. A session whose history file is gone and that no backup holds
   is then no longer found.
+- **Delete…** on a result of this computer (Claude Code, Kimi Code and
+  Codex) first says what would go, then asks:
+  - A session that is here goes to the Trash (on Windows the Recycle Bin),
+    where you can put it back: its conversation and the files that are
+    only its own (for Claude Code also its folder of subagents and tool
+    results, and its own folders in `~/.claude/file-history` and
+    `session-env`). The backups keep it, and Search then shows it as
+    *deleted — in a backup*, unless you tick **Also take it out of the
+    backups, for good**.
+  - A result marked *deleted — in a backup* is taken out of every backup
+    that holds it (also an older ZIP backup, and the copies aht made before
+    it rewrote a history), for good: no restore brings it back. Its words
+    leave the search index, and the pieces of the backups only it used are
+    removed (those written in the last hour at the next backup). The
+    other sessions in those backups stay as they were.
+  - An open session is never deleted: end it first. A Kimi Code or Codex
+    session that changed in the last two minutes counts as open.
+  - With backups on another machine (`offsite_backup`), the copy there
+    follows at the next copy. The copies made before a rewrite stay there
+    (aht never removes those there), and so do copies that a handover or
+    *Keep in sync* put on another machine.
+  - Antigravity's and Mistral Vibe's sessions have no **Delete…**: delete
+    them in those apps.
 - **Also on my other machines:** tick it (it shows once you added a
   machine), and each of your other machines searches its own index too,
   all at once, with up to 20 seconds each. This computer's results come
@@ -844,6 +867,11 @@ were deleted since and live on only in a backup.
 - `aht search deploy --limit 50` — show up to 50 results (20 otherwise).
 - `aht search --rebuild` — build the search index anew, for example after
   restoring many sessions.
+- `aht sessions --delete <session id>` — say what of that session would go
+  to the Trash and which backups hold it; `--apply` moves it there.
+  `--backups` also takes it out of every backup, for good (and out of the
+  search index). `--agent kimi` or `codex` when the id alone does not say
+  whose it is.
 
 ## Sessions: what runs right now
 
@@ -2806,6 +2834,7 @@ glance when you steer it from the phone.
 - `open "aht://search?q=parser"` — open the window's search with that word.
 - `aht sessions` — list every session aht knows, newest first, with its
   title (what Spotlight gets); `--limit 50` only the newest 50.
+  `--delete <id>` deletes one (see *Search every session*).
 
 ## The window at a glance
 

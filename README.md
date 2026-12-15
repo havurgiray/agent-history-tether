@@ -239,7 +239,9 @@ aht's window; the commands behave the same.
   when.
 - **Search everything**: `aht search <words>` looks through every session
   of every agent, also sessions deleted since that only a backup still
-  holds, and offers to resume or restore a hit.
+  holds, and offers to resume or restore a hit, or to delete it: to the
+  Trash, and when you ask, out of every backup too (`aht sessions
+  --delete`).
 - **Session board**: `aht board` lists the open sessions here and on your
   other machines: working, waiting for you (and for what), or idle.
 - **One set of project rules**: `aht rules <folder> --unify --apply`

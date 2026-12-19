@@ -13,22 +13,25 @@ Package managers: `brew install --cask havurgiray/tap/aht` (macOS), `winget inst
 
 ### In short
 
-- **Restart Workspace… now closes the terminal and opens everything again (Mac and Windows).** The line in the session corner's right-click menu saves the workspace, ends every Claude session in a tab, closes iTerm2 (on Windows, Windows Terminal), starts it again and opens the same windows and tabs. Each session comes back in its tab, where it left off and with the options it had, on the Claude Code installed now. Plain tabs come back too, empty, in their folders and with their titles. Before, it restarted each session inside its tab and left the terminal open; that is still there as `aht checkup --restart-older --all --apply`, and **Update Claude Code…** still works that way.
-- **It asks first, and says what does not come back.** The question names the sessions, those working now (their task stops; they resume from the conversation so far), how many plain tabs come back empty, and every other program that runs in a tab (a server, `ssh`): those end and do not start again. Cancel (No on Windows) is the default.
-- **Two safeguards.** It does not run from a tab of the terminal it would close. If the terminal does not close, the sessions that ended are opened again in it, and a message says so.
-- From a terminal: `aht workspace --restart` shows what it would do, `--apply` does it.
+- **Delete a session from Search (Mac, Windows and Linux).** Each result of a Claude Code, Kimi Code or Codex session on this computer has **Delete…**. The session's conversation and the files that are only its own go to the Trash (on Windows the Recycle Bin), where you can put them back. The question says how many backups hold it, with a box: **Also take it out of the backups, for good**. Left unticked, the backups keep it and Search shows it as "deleted — in a backup". An open session is never deleted.
+- **Take a deleted session out of the backups.** Delete… on a result marked "deleted — in a backup" takes it out of every backup that holds it, for good: no restore brings it back afterwards. The other sessions in those backups stay as they were, and its words leave the search index. Cancel is the default. From a terminal: `aht sessions --delete <session id>` shows what would go, `--backups` adds the backups, `--apply` does it.
+- **A shortcut for Sessions in the Corner (Mac and Windows).** Settings → Sessions in the Corner records a key combination that shows or hides the list from anywhere. On a Mac, Settings names the macOS shortcut it clashes with (⌃⌥⇧⌘1 is *Switch to Desktop 1*, for example) and says that keys which do nothing there are taken by macOS or another app. On Windows a notice says when another program holds it.
+- **Transparency for Sessions in the Corner (Mac and Windows),** from 0 % to 80 %, in the same place.
+- **Save Workspace Now** is in the menu bar menu (Mac) and the tray menu (Windows), not only in the corner's right-click menu.
 
 ### Before you upgrade
 
 - **Upgrading from a version before 0.17.0?** Read *Before you upgrade* in the [0.17.0 notes](https://github.com/havurgiray/agent-history-tether/releases/tag/v0.17.0) first (the Mac watcher asks for folder access once; backups move into the new store).
-- **Restart Workspace… closes your terminal.** Text typed but not sent is lost, and so is the text the tabs show. Whatever runs in a tab besides Claude ends. On a Mac, iTerm2 may ask once more whether to quit: say yes there.
-- **How this was tested:** on Windows 11 on ARM for real, with two windows, a titled tab, plain tabs and a running program, but without Claude sessions in that run (resuming them is the restore that 0.16 brought). On the Mac only with stand-ins: the real quit and start of iTerm2 was not run, and the new question was not clicked through on either system. Try it first at a moment when losing the terminal's state would not hurt, and tell us if something is off.
+- **Taking a session out of the backups cannot be undone.** Moving it to the Trash can.
+- **How this was tested:** the core with its test suite, the Mac app with its self-test and on a real Mac (the corner shortcut and transparency), aht's window for Windows and Linux in a browser against a test home folder (Delete… end to end). The corner shortcut and transparency were tried on Windows 11 on ARM; the Delete question and Save Workspace Now in the tray were not run on Windows, and Delete… was not clicked through in the Mac app. Tell us if something is off.
+- With backups copied to another machine (`offsite_backup`), a session taken out of the backups here leaves the copy there at the next copy; the copies aht made there before rewriting a session file stay, and fetching backups from that machine brings those back.
 
 ### Privacy policy
 
-- For **Restart Workspace…** aht reads whether iTerm2 is set to ask before it quits. Once you say yes, it quits iTerm2 and starts it again (on Windows, it closes Windows Terminal the way Windows does at a sign-out). It changes no setting of either.
+- **Deleting a session** (only when you ask) moves its conversation and its own files to the Trash or Recycle Bin. **Taking it out of the backups** writes each snapshot that held it anew without it, removes the pieces only it used and its copies made before a rewrite, and takes its rows out of the search index, overwriting the space they took. A snapshot here that a session was taken out of replaces its copy on the machine the backups are copied to. PRIVACY.md says this in full.
+- To name a clashing shortcut, the Mac app reads macOS's own keyboard shortcut settings (`com.apple.symbolichotkeys`); it changes nothing there.
 
 ### For contributors
 
-- `restart_workspace(apply)` in the core; `Terminal.quit()`, `holds_me()` and `asks_before_quit()` for each terminal; `restore_workspace(..., plain=True, ended=…)` also opens the plain tabs without a title and takes the sessions just ended as not open.
-- `aht workspace --restart --json`: `sessions`, `working`, `tabs`, `plain`, `ending`, `asks`; with `--apply` also `opened`, `of`, `workspace`.
+- `delete_session(sid, agent=None, backups=False, apply=False)` in the core; `aht sessions --delete ID [--agent claude|kimi|codex] [--backups] [--apply] [--json]`. A snapshot's `.meta.json` counts `sessions_deleted`; `offsite_push` then replaces that snapshot there and cleans up its pieces.
+- Settings: `corner_hotkey` ("" = none) and `corner_transparency` (0-80).

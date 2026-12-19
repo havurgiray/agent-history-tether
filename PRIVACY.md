@@ -1,6 +1,6 @@
 # Privacy policy
 
-**agent-history-tether (aht)** · effective 2026-11-18
+**agent-history-tether (aht)** · effective 2026-12-19
 
 This policy applies to every version of aht on macOS, Windows and Linux,
 however it was installed: from source, from the release downloads, or
@@ -147,6 +147,10 @@ have sessions in each project it tracks.
   copies the `buffer_*.txt` files that hold your screen text. To bring a
   session back aht types the command into that pane's console. aht never
   changes Windows Terminal's settings or files.
+- **macOS keyboard shortcuts** (macOS), while Settings shows the corner's
+  shortcut: macOS's own shortcut settings (`com.apple.symbolichotkeys`,
+  read only), so that Settings can say when macOS already uses the
+  combination you chose.  Nothing of it is kept or sent.
 - **Machines you could add,** only when you run `aht remote discover`, or
   open the Machines tab in the Mac app (or press *Look Again* there): your
   `~/.ssh/config` and the list of your machines from Tailscale.  The Mac
